@@ -149,6 +149,18 @@ const MOCK_TV = [
 ]
 
 export const fetchTMDB = async (endpoint, params = {}) => {
+  if (!endpoint || endpoint.includes('mal_') || endpoint.includes('anilist_') || endpoint.includes('undefined') || endpoint.includes('null')) {
+    return null
+  }
+
+  const tvMovieMatch = endpoint.match(/^\/(?:tv|movie)\/([^/?]+)/)
+  if (tvMovieMatch) {
+    const rawId = tvMovieMatch[1]
+    if (!/^\d+$/.test(rawId) && !['popular', 'top_rated', 'trending', 'now_playing', 'upcoming', 'on_the_air', 'airing_today'].includes(rawId)) {
+      return null
+    }
+  }
+
   const apiKey = getApiKey()
 
   if (!apiKey) {
@@ -229,7 +241,10 @@ export const fetchTMDB = async (endpoint, params = {}) => {
   try {
     const response = await fetch(`${BASE_URL}${endpoint}?${urlParams.toString()}`)
     if (!response.ok) {
-      throw new Error(`TMDB API error: ${response.statusText}`)
+      if (response.status === 404) {
+        return null
+      }
+      throw new Error(`TMDB API error (${response.status}): ${response.statusText || response.status}`)
     }
     return await response.json()
   } catch (error) {

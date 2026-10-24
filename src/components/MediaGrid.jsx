@@ -1,9 +1,111 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { Calendar, Trash2, Filter, ArrowUpDown, Film, Tv, Gamepad, Check, X, ListChecks, Sparkles, RefreshCw, Globe, MapPin, Bookmark, List, LayoutGrid, Plus, Minus } from 'lucide-react'
+import { Calendar, Trash2, Filter, ArrowUpDown, Film, Tv, Gamepad, Check, X, ListChecks, Sparkles, RefreshCw, Zap, Globe, MapPin, Bookmark, List, LayoutGrid, Plus, Minus, Edit3 } from 'lucide-react'
 import { getPosterUrl, fetchTMDB, isTMDBConfigured } from '../lib/tmdb'
-import { fetchAnilistAnimeDetails } from '../lib/anilist'
+import { fetchAnilistAnimeDetails, normalizeAnimeSearchQuery } from '../lib/anilist'
+import { fastMalSync } from '../lib/myanimelist'
 import CustomLists from './CustomLists'
+import MalSyncModal from './MalSyncModal'
 import { isFirebaseConfigured, loadFirebaseLists, updateFirebaseListItems } from '../lib/firebase'
+
+export const isAnimeItem = (item) => {
+  if (!item) return false
+  if (item.type === 'anime') return true
+  const idStr = (item.tmdb_id || item.id || '').toString()
+  return idStr.startsWith('anilist_') || idStr.startsWith('mal_')
+}
+
+export const getItemTitle = (item) => {
+  if (!item) return 'Untitled'
+  if (typeof item.title === 'string' && item.title.trim()) return item.title
+  if (item.title && typeof item.title === 'object') {
+    return item.title.english || item.title.romaji || item.title.userPreferred || item.title.native || 'Untitled'
+  }
+  if (typeof item.name === 'string' && item.name.trim()) return item.name
+  if (item.name && typeof item.name === 'object') {
+    return item.name.english || item.name.romaji || item.name.userPreferred || item.name.native || 'Untitled'
+  }
+  return (item.title || item.name || 'Untitled').toString()
+}
+
+export const itemMatchesSearchQuery = (item, searchQuery) => {
+  if (!searchQuery || !searchQuery.trim()) return true
+  if (!item) return false
+
+  const rawQ = searchQuery.toLowerCase().trim()
+  const qClean = rawQ.replace(/[^a-z0-9]/g, '')
+  const qNorm = normalizeAnimeSearchQuery(rawQ)
+  const qNormClean = qNorm ? qNorm.replace(/[^a-z0-9]/g, '') : ''
+
+  const candidates = []
+
+  const addCandidate = (val) => {
+    if (!val) return
+    if (typeof val === 'string' && val.trim()) {
+      candidates.push(val.trim())
+    } else if (typeof val === 'object') {
+      if (val.english) candidates.push(val.english.trim())
+      if (val.romaji) candidates.push(val.romaji.trim())
+      if (val.native) candidates.push(val.native.trim())
+      if (val.userPreferred) candidates.push(val.userPreferred.trim())
+    }
+  }
+
+  addCandidate(item.title)
+  addCandidate(item.name)
+  addCandidate(item.title_english)
+  addCandidate(item.title_romaji)
+  addCandidate(item.title_japanese)
+  addCandidate(item.title_native)
+  addCandidate(item.anime_title)
+  addCandidate(item.anime_title_eng)
+  if (Array.isArray(item.synonyms)) {
+    item.synonyms.forEach(addCandidate)
+  }
+
+  // If grouped show, also check each season's titles
+  if (Array.isArray(item._allSeasons)) {
+    item._allSeasons.forEach(s => {
+      addCandidate(s.title)
+      addCandidate(s.name)
+      addCandidate(s.title_english)
+      addCandidate(s.title_romaji)
+      addCandidate(s.title_japanese)
+      addCandidate(s.title_native)
+      addCandidate(s.anime_title)
+      addCandidate(s.anime_title_eng)
+    })
+  }
+
+  for (const c of candidates) {
+    const cStr = c.toLowerCase()
+    // Substring match
+    if (cStr.includes(rawQ)) return true
+    if (qNorm && cStr.includes(qNorm)) return true
+
+    // Alphanumeric clean match (e.g. "bokunohero" matches "boku no hero")
+    const cClean = cStr.replace(/[^a-z0-9]/g, '')
+    if (qClean && cClean.includes(qClean)) return true
+    if (qNormClean && cClean.includes(qNormClean)) return true
+  }
+
+  return false
+}
+
+export const getAnimeMalEditUrl = (item) => {
+  if (!item) return 'https://myanimelist.net'
+  let malId = item.mal_id
+  if (!malId && item.tmdb_id?.toString().startsWith('mal_')) {
+    malId = item.tmdb_id.toString().replace('mal_', '')
+  }
+  if (!malId && item.id?.toString().startsWith('mal_')) {
+    malId = item.id.toString().replace('mal_', '')
+  }
+  if (malId) {
+    return `https://myanimelist.net/ownlist/anime/${malId}/edit`
+  }
+  const title = getItemTitle(item)
+  return `https://myanimelist.net/anime.php?q=${encodeURIComponent(title)}`
+}
 
 const LANGUAGE_NAMES = {
   'en': 'English',
@@ -138,6 +240,82 @@ export default function MediaGrid({
   const [currentPage, setCurrentPage] = useState(1)
 
   const [activeListId, setActiveListId] = useState(null)
+  const [isMalSyncOpen, setIsMalSyncOpen] = useState(false)
+  const [isRefreshMenuOpen, setIsRefreshMenuOpen] = useState(false)
+  const [isFastSyncing, setIsFastSyncing] = useState(false)
+  const refreshMenuRef = useRef(null)
+
+  // Handle click outside refresh dropdown menu
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (refreshMenuRef.current && !refreshMenuRef.current.contains(e.target)) {
+        setIsRefreshMenuOpen(false)
+      }
+    }
+    if (isRefreshMenuOpen) {
+      document.addEventListener('mousedown', handleClickOutside)
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+    }
+  }, [isRefreshMenuOpen])
+
+  // Fast Refresh handler (smart delta diffing in background, silent)
+  const handleTriggerFastRefresh = async () => {
+    setIsRefreshMenuOpen(false)
+    const malUser = localStorage.getItem('cinelog_mal_username')
+    if (!malUser) {
+      alert('Please configure your MyAnimeList username in Settings > Account Sync before syncing.')
+      return
+    }
+
+    if (isFastSyncing) return
+    setIsFastSyncing(true)
+
+    try {
+      const changed = await fastMalSync(malUser, items)
+      if (changed && changed.length > 0) {
+        await onAddItems(changed, { silent: true })
+      }
+    } catch (err) {
+      console.warn('Fast refresh error:', err)
+    } finally {
+      setIsFastSyncing(false)
+    }
+  }
+
+  // Silent background auto-sync when entering or switching to the Anime tab
+  useEffect(() => {
+    if (typeFilter !== 'anime') return
+    const malUser = localStorage.getItem('cinelog_mal_username')
+    if (!malUser) return
+    if (!items || items.length === 0) return
+
+    const lastAnimeSync = sessionStorage.getItem('cinelog_last_anime_tab_sync')
+    const now = Date.now()
+    if (lastAnimeSync && now - Number(lastAnimeSync) < 3 * 60 * 1000) {
+      return
+    }
+
+    let isMounted = true
+    const runAnimeTabSync = async () => {
+      try {
+        sessionStorage.setItem('cinelog_last_anime_tab_sync', now.toString())
+        const changed = await fastMalSync(malUser, items, () => {}, { updateOnly: true })
+        if (isMounted && changed && changed.length > 0) {
+          await onAddItems(changed, { silent: true })
+        }
+      } catch (err) {
+        console.warn('Anime tab background sync error:', err)
+      }
+    }
+
+    const timer = setTimeout(runAnimeTabSync, 1000)
+    return () => {
+      isMounted = false
+      clearTimeout(timer)
+    }
+  }, [typeFilter, items?.length])
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -148,6 +326,12 @@ export default function MediaGrid({
     setCurrentPage(1)
     setActiveListId(null)
     setListsSubTab('movie_tv')
+    if (typeFilter === 'anime') {
+      const validAnimeStatuses = ['all', 'watching', 'completed', 'onhold', 'dropped', 'planned']
+      if (!validAnimeStatuses.includes(statusFilter)) {
+        setStatusFilter('all')
+      }
+    }
   }, [typeFilter])
 
   useEffect(() => {
@@ -165,7 +349,11 @@ export default function MediaGrid({
   // Auto-fill missing original_language and country for existing items with tmdb_id
   useEffect(() => {
     const itemsToHeal = items.filter(item =>
-      item.tmdb_id && (
+      item.tmdb_id &&
+      /^\d+$/.test(item.tmdb_id.toString()) &&
+      !isAnimeItem(item) &&
+      item.type !== 'anime' &&
+      (
         !item.original_language || item.original_language === '' ||
         !item.country || item.country === ''
       )
@@ -254,10 +442,19 @@ export default function MediaGrid({
   }, [typeFilter, user, isCloud])
 
 
+  const isItemOfCurrentType = (item) => {
+    if (!item) return false
+    if (typeFilter === 'anime') return isAnimeItem(item)
+    if (typeFilter === 'tv') return item.type === 'tv' && !isAnimeItem(item)
+    if (typeFilter === 'movie') return item.type === 'movie' && !isAnimeItem(item)
+    if (typeFilter === 'game') return item.type === 'game'
+    return item.type === typeFilter
+  }
+
   // Get all unique release years from items of the active type
   const availableYears = Array.from(new Set(
     items
-      .filter(item => item.type === typeFilter)
+      .filter(isItemOfCurrentType)
       .map(item => item.release_year)
       .filter(Boolean)
   )).sort((a, b) => parseInt(b) - parseInt(a))
@@ -267,7 +464,7 @@ export default function MediaGrid({
   const COMMON_LANG_CODES = ['en', 'hi', 'ta', 'te', 'ml', 'kn', 'mr', 'bn', 'ja', 'ko', 'es', 'fr', 'de']
 
   items
-    .filter(item => item.type === typeFilter)
+    .filter(isItemOfCurrentType)
     .forEach(item => {
       const code = (item.original_language || '').toLowerCase().trim()
       if (code && !availableLanguagesMap.has(code)) {
@@ -311,7 +508,7 @@ export default function MediaGrid({
 
   const availableCountries = Array.from(new Set(
     items
-      .filter(item => item.type === typeFilter)
+      .filter(isItemOfCurrentType)
       .map(item => normalizeCountryName(item.country))
       .filter(Boolean)
   )).sort((a, b) => a.localeCompare(b))
@@ -321,7 +518,7 @@ export default function MediaGrid({
   const groupTVShows = (tvItems) => {
     const map = new Map()
     for (const s of tvItems) {
-      const key = s.tmdb_id || s.id
+      const key = s.tmdb_id || s.id || `show_${Math.random()}`
       if (!map.has(key)) map.set(key, [])
       map.get(key).push(s)
     }
@@ -337,7 +534,9 @@ export default function MediaGrid({
 
       const rep = sorted.reduce((a, b) =>
         getItemTimestamp(b) > getItemTimestamp(a) ? b : a
-        , sorted[0])
+        , sorted[0]) || {}
+
+      const resolvedTitle = getItemTitle(rep)
 
       const latestUpdateMs = sorted.reduce((max, s) => {
         const t = getItemTimestamp(s)
@@ -364,19 +563,30 @@ export default function MediaGrid({
       const pct = totalSeasons > 0 ? Math.round((completedSeasons.length / totalSeasons) * 100) : 0
 
       let showStatus = rep.status || 'planned'
-      if (completedSeasons.length === totalSeasons && totalSeasons > 0) {
+      if (rep.status === 'dropped') {
+        showStatus = 'dropped'
+      } else if (rep.status === 'onhold' || rep.status === 'paused') {
+        showStatus = 'onhold'
+      } else if (completedSeasons.length === totalSeasons && totalSeasons > 0 && rep.status === 'completed') {
         showStatus = 'completed'
       } else if (activeSeason && activeSeason.status === 'watching') {
         showStatus = 'watching'
-      } else if (activeSeason && activeEpisodeProgress === 0 && activeSeason.status !== 'completed') {
+      } else if (activeSeason && activeSeason.status === 'completed') {
+        showStatus = 'completed'
+      } else if (rep.status === 'watching') {
+        showStatus = 'watching'
+      } else if (rep.status === 'completed') {
+        showStatus = 'completed'
+      } else if (typeFilter === 'tv' && activeSeason && activeEpisodeProgress === 0 && activeSeason.status !== 'completed') {
         showStatus = 'pending'
       } else if (watchingSeasons.length > 0) {
         showStatus = 'watching'
-      } else if (completedSeasons.length > 0) {
+      } else if (completedSeasons.length > 0 && typeFilter === 'tv') {
         showStatus = 'watching'
       }
       return {
         ...rep,
+        title: resolvedTitle,
         _isGrouped: true,
         _allSeasons: sorted,
         _completedSeasons: completedSeasons.length,
@@ -397,7 +607,7 @@ export default function MediaGrid({
   // For TV & Series: group by show first, then filter on the aggregated status
   const isSeriesType = typeFilter === 'tv' || typeFilter === 'anime'
   const rawTVItems = isSeriesType
-    ? items.filter(item => (item.type === 'tv' || item.type === 'anime') && item.status !== 'list_only')
+    ? items.filter(item => item.status !== 'list_only' && isItemOfCurrentType(item))
     : []
   const groupedTVShows = isSeriesType ? groupTVShows(rawTVItems) : []
 
@@ -407,27 +617,41 @@ export default function MediaGrid({
     return itemLang.toLowerCase().trim() === targetFilter.toLowerCase().trim()
   }
 
+  const matchStatus = (itemStatus, targetFilter) => {
+    if (targetFilter === 'all') return true
+    const normalized = (itemStatus || 'planned').toLowerCase()
+    if (typeFilter === 'anime') {
+      if (targetFilter === 'watching') return normalized === 'watching'
+      if (targetFilter === 'completed') return normalized === 'completed'
+      if (targetFilter === 'onhold') return normalized === 'onhold' || normalized === 'on-hold' || normalized === 'paused'
+      if (targetFilter === 'dropped') return normalized === 'dropped'
+      if (targetFilter === 'planned') return normalized === 'planned' || normalized === 'plantowatch' || normalized === 'plan_to_watch' || normalized === 'plan to watch'
+    }
+    return normalized === targetFilter
+  }
+
   const filteredItems = isSeriesType
     ? groupedTVShows
-      .filter(show => statusFilter === 'all' || show.virtualStatus === statusFilter)
+      .filter(show => matchStatus(show.virtualStatus, statusFilter))
       .filter(show => yearFilter === 'all' || show.release_year === yearFilter)
       .filter(show => matchLanguage(show.original_language, languageFilter))
       .filter(show => matchCountry(show.country, countryFilter))
       .filter(show => !hideIndian || normalizeCountryName(show.country) !== 'India')
-      .filter(show => show.title.toLowerCase().includes(searchQuery.toLowerCase()))
+      .filter(show => itemMatchesSearchQuery(show, searchQuery))
     : items
-      .filter(item => item.type === typeFilter && item.status !== 'list_only')
+      .filter(item => isItemOfCurrentType(item) && item.status !== 'list_only')
       .map(item => ({
         ...item,
+        title: getItemTitle(item),
         virtualStatus: item.status || 'planned',
         _sortDate: item.updated_at || item.watched_at || item.created_at
       }))
-      .filter(item => statusFilter === 'all' || item.virtualStatus === statusFilter)
+      .filter(item => matchStatus(item.virtualStatus, statusFilter))
       .filter(item => yearFilter === 'all' || item.release_year === yearFilter)
       .filter(item => matchLanguage(item.original_language, languageFilter))
       .filter(item => matchCountry(item.country, countryFilter))
       .filter(item => !hideIndian || normalizeCountryName(item.country) !== 'India')
-      .filter(item => item.title.toLowerCase().includes(searchQuery.toLowerCase()))
+      .filter(item => itemMatchesSearchQuery(item, searchQuery))
 
   const getItemDateMs = (item) => {
     if (!item) return 0
@@ -475,17 +699,17 @@ export default function MediaGrid({
       for (const item of paginatedItems) {
         if (!isMounted) break
 
-        const isAnime = item.tmdb_id?.toString().startsWith('anilist_') || item.id?.toString().startsWith('anilist_')
+        const isAnime = isAnimeItem(item)
         const isTV = item.type === 'tv' || item.type === 'anime' || (isAnime && item.type !== 'movie')
 
         if (isAnime) {
-          const anilistNumericId = (item.tmdb_id || item.id || '').toString().replace('anilist_', '')
-          const cacheKey = `anime_${anilistNumericId}`
+          const animeId = (item.tmdb_id || item.id || '').toString()
+          const cacheKey = `anime_${animeId}`
           if (fetchedEpisodeKeysRef.current.has(cacheKey)) continue
           fetchedEpisodeKeysRef.current.add(cacheKey)
 
           try {
-            const data = await fetchAnilistAnimeDetails(anilistNumericId)
+            const data = await fetchAnilistAnimeDetails(animeId)
             if (data && isMounted) {
               setEpisodeDetailsCache(prev => ({
                 ...prev,
@@ -498,7 +722,7 @@ export default function MediaGrid({
           } catch {
             // Ignore fetch error, fallback to defaults
           }
-        } else if (isTV && item.tmdb_id && isTMDBConfigured()) {
+        } else if (isTV && !isAnime && item.tmdb_id && /^\d+$/.test(item.tmdb_id.toString()) && isTMDBConfigured()) {
           const activeSeason = item._activeSeason || item._allSeasons?.[0] || item
           const seasonNum = activeSeason?.season_number || 1
           const cacheKey = `tv_${item.tmdb_id}_s${seasonNum}`
@@ -531,7 +755,7 @@ export default function MediaGrid({
   }, [statusFilter, watchingViewMode, paginatedItems])
 
   const resolveItemEpisodeInfo = (item) => {
-    const isAnime = item.tmdb_id?.toString().startsWith('anilist_') || item.id?.toString().startsWith('anilist_')
+    const isAnime = isAnimeItem(item)
     const isTV = item.type === 'tv' || item.type === 'anime' || (isAnime && item.type !== 'movie')
     const isMovie = item.type === 'movie' && !isTV
 
@@ -546,7 +770,8 @@ export default function MediaGrid({
         totalSeasonEps: 1,
         progressPct: 100,
         epName: 'Feature Film',
-        displayTitle: item.title
+        displayTitle: getItemTitle(item),
+        nextEpNum: null
       }
     }
 
@@ -568,8 +793,8 @@ export default function MediaGrid({
     let epName = ''
 
     if (isAnime) {
-      const anilistNumericId = (item.tmdb_id || item.id || '').toString().replace('anilist_', '')
-      const cacheKey = `anime_${anilistNumericId}`
+      const animeId = (item.tmdb_id || item.id || '').toString()
+      const cacheKey = `anime_${animeId}`
       const cached = episodeDetailsCache[cacheKey]
       if (cached) {
         totalSeasonEps = cached.episodesCount || item.episodes || 12
@@ -592,14 +817,14 @@ export default function MediaGrid({
       const cacheKey = `tv_${item.tmdb_id || item.id}_s${seasonNum}`
       const cached = episodeDetailsCache[cacheKey]
       if (cached) {
-        totalSeasonEps = cached.episodesCount || activeSeason?.episodes || 12
+        totalSeasonEps = cached.episodesCount || activeSeason?.episodes || activeSeason?.episode_count || 12
         const targetEpNum = Math.max(1, currentEpProgress || 1)
         const epObj = (cached.episodes || []).find(e => e.episode_number === targetEpNum)
         if (epObj?.name) {
           epName = epObj.name
         }
       } else {
-        totalSeasonEps = activeSeason?.episodes || 12
+        totalSeasonEps = activeSeason?.episodes || activeSeason?.episode_count || item.episodes || item.number_of_episodes || 12
       }
     }
 
@@ -612,6 +837,8 @@ export default function MediaGrid({
       ? Math.min(100, Math.round((currentEpProgress / totalSeasonEps) * 100))
       : 0
 
+    const nextEpNum = currentEpProgress + 1
+
     return {
       isMovie: false,
       isAnime,
@@ -622,18 +849,21 @@ export default function MediaGrid({
       totalSeasonEps,
       progressPct,
       epName,
-      displayTitle: item.title
+      displayTitle: getItemTitle(item),
+      japaneseTitle: item.title_romaji || item.title_japanese || item.anime_title || '',
+      englishTitle: item.title_english || item.anime_title_eng || '',
+      nextEpNum
     }
   }
 
   const handleQuickEpisodeChange = async (e, item, delta) => {
     e.stopPropagation()
-    const isAnime = item.tmdb_id?.toString().startsWith('anilist_') || item.id?.toString().startsWith('anilist_')
+    const isAnime = isAnimeItem(item)
     const isTV = item.type === 'tv' || item.type === 'anime' || (isAnime && item.type !== 'movie')
 
     if (isAnime) {
-      const anilistNumericId = (item.tmdb_id || item.id || '').toString().replace('anilist_', '')
-      const cacheKey = `anime_${anilistNumericId}`
+      const animeId = (item.tmdb_id || item.id || '').toString()
+      const cacheKey = `anime_${animeId}`
       const cached = episodeDetailsCache[cacheKey]
       const maxEps = cached?.episodesCount || item.episodes || 12
 
@@ -657,7 +887,7 @@ export default function MediaGrid({
       const seasonNum = activeSeason?.season_number || 1
       const cacheKey = `tv_${item.tmdb_id || item.id}_s${seasonNum}`
       const cached = episodeDetailsCache[cacheKey]
-      const maxEps = cached?.episodesCount || activeSeason?.episodes || 24
+      const maxEps = cached?.episodesCount || activeSeason?.episodes || activeSeason?.episode_count || 24
 
       const currentProgress = item._activeEpisodeProgress !== undefined ? item._activeEpisodeProgress : (
         typeof activeSeason?.season_progress === 'number'
@@ -773,14 +1003,14 @@ export default function MediaGrid({
       const id = selectedIds[idx]
       const item = items.find(i => i.id === id)
 
-      if (!item || item.type === 'game') {
+      if (!item || item.type === 'game' || item.type === 'anime' || isAnimeItem(item)) {
         skippedCount++
         setSyncProgress(Math.round(((idx + 1) / selectedIds.length) * 100))
         continue
       }
 
       try {
-        const queryParams = { query: item.title }
+        const queryParams = { query: getItemTitle(item) }
         if (item.release_year) {
           if (item.type === 'movie') {
             queryParams.primary_release_year = item.release_year
@@ -827,6 +1057,7 @@ export default function MediaGrid({
   const getTypeLabel = () => {
     if (typeFilter === 'movie') return 'Movies'
     if (typeFilter === 'tv') return 'TV Shows'
+    if (typeFilter === 'anime') return 'Anime'
     if (typeFilter === 'lists') return 'Custom Lists'
     return 'Games'
   }
@@ -834,8 +1065,10 @@ export default function MediaGrid({
   const getStatusLabel = (status) => {
     if (status === 'completed') return typeFilter === 'game' ? 'Beaten' : 'Completed'
     if (status === 'watching') return typeFilter === 'game' ? 'Playing' : 'Watching'
-    if (status === 'pending') return typeFilter === 'tv' ? 'Up Next' : 'Pending'
-    if (status === 'planned') return 'Planned'
+    if (status === 'pending') return typeFilter === 'tv' ? 'Up Next' : (typeFilter === 'anime' ? 'Plan to watch' : 'Pending')
+    if (status === 'onhold' || status === 'paused') return 'On-Hold'
+    if (status === 'dropped') return 'Dropped'
+    if (status === 'planned' || status === 'plantowatch') return typeFilter === 'anime' ? 'Plan to watch' : 'Planned'
     if (status === 'backlog') return 'Backlog'
     return 'Planned'
   }
@@ -856,6 +1089,17 @@ export default function MediaGrid({
         return {
           containerStyle: 'bg-rose-950/90 border-rose-500/30 text-rose-300',
           iconColor: 'text-rose-455'
+        }
+      case 'onhold':
+      case 'paused':
+        return {
+          containerStyle: 'bg-amber-950/90 border-amber-500/30 text-amber-300',
+          iconColor: 'text-amber-400'
+        }
+      case 'dropped':
+        return {
+          containerStyle: 'bg-rose-950/90 border-rose-500/30 text-rose-300',
+          iconColor: 'text-rose-400'
         }
       case 'planned':
         return {
@@ -937,6 +1181,7 @@ export default function MediaGrid({
                 <h2 className="text-2xl font-extrabold tracking-tight text-white flex items-center gap-2">
                   {typeFilter === 'movie' && <Film className="w-6 h-6 text-violet-400" />}
                   {typeFilter === 'tv' && <Tv className="w-6 h-6 text-violet-400" />}
+                  {typeFilter === 'anime' && <Sparkles className="w-6 h-6 text-violet-400" />}
                   {typeFilter === 'game' && <Gamepad className="w-6 h-6 text-violet-400" />}
                   {typeFilter === 'game' ? 'My Saved Games Lists' : `My Custom ${getTypeLabel()} Lists`}
                 </h2>
@@ -950,15 +1195,25 @@ export default function MediaGrid({
 
             {/* Watch Status Tabs */}
             <div className="flex gap-2 mb-6 border-b border-slate-800 pb-3 overflow-x-auto">
-              {[
-                { id: 'all', label: 'All Items' },
-                { id: 'completed', label: typeFilter === 'game' ? 'Beaten' : 'Completed' },
-                { id: 'watching', label: typeFilter === 'game' ? 'Playing' : 'Watching' },
-                { id: 'pending', label: typeFilter === 'tv' ? 'Up Next' : 'Pending' },
-                { id: 'planned', label: 'Planned' },
-                typeFilter !== 'tv' && { id: 'backlog', label: 'Backlog' },
-                typeFilter === 'game' && { id: 'lists', label: 'Saved Games List' }
-              ].filter(Boolean).map((tab) => (
+              {(typeFilter === 'anime'
+                ? [
+                    { id: 'all', label: 'All' },
+                    { id: 'watching', label: 'Watching' },
+                    { id: 'completed', label: 'Completed' },
+                    { id: 'onhold', label: 'On-Hold' },
+                    { id: 'dropped', label: 'Dropped' },
+                    { id: 'planned', label: 'Plan to watch' }
+                  ]
+                : [
+                    { id: 'all', label: 'All Items' },
+                    { id: 'completed', label: typeFilter === 'game' ? 'Beaten' : 'Completed' },
+                    { id: 'watching', label: typeFilter === 'game' ? 'Playing' : 'Watching' },
+                    { id: 'pending', label: typeFilter === 'tv' ? 'Up Next' : 'Pending' },
+                    { id: 'planned', label: 'Planned' },
+                    typeFilter !== 'tv' && { id: 'backlog', label: 'Backlog' },
+                    typeFilter === 'game' && { id: 'lists', label: 'Saved Games List' }
+                  ].filter(Boolean)
+              ).map((tab) => (
                 <button
                   key={tab.id}
                   onClick={() => setStatusFilter(tab.id)}
@@ -1127,63 +1382,157 @@ export default function MediaGrid({
       </div>
 
       {/* Watch Status Tabs & View Switcher */}
-      <div className="flex items-center justify-between gap-2 mb-6 border-b border-slate-800 pb-3">
-        <div className="flex gap-2 overflow-x-auto py-0.5">
-          {[
-            { id: 'all', label: 'All Items' },
-            { id: 'completed', label: typeFilter === 'game' ? 'Beaten' : 'Completed' },
-            { id: 'watching', label: typeFilter === 'game' ? 'Playing' : 'Watching' },
-            { id: 'pending', label: typeFilter === 'tv' ? 'Up Next' : 'Pending' },
-            { id: 'planned', label: 'Planned' },
-            typeFilter !== 'tv' && { id: 'backlog', label: 'Backlog' },
-            typeFilter === 'game' && { id: 'lists', label: 'Saved Games List' }
-          ].filter(Boolean).map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setStatusFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${statusFilter === tab.id
-                  ? 'bg-violet-600/10 border-violet-500/30 text-violet-400'
-                  : 'bg-transparent border-transparent text-slate-400 hover:text-slate-200'
+      <div className="flex items-center justify-between gap-2 mb-6 border-b border-slate-800/80 pb-2">
+        <div className="flex gap-4 sm:gap-6 overflow-x-auto py-1 scrollbar-none items-center">
+          {(typeFilter === 'anime'
+            ? [
+                { id: 'all', label: 'All' },
+                { id: 'watching', label: 'Watching' },
+                { id: 'completed', label: 'Completed' },
+                { id: 'onhold', label: 'On-Hold' },
+                { id: 'dropped', label: 'Dropped' },
+                { id: 'planned', label: 'Plan to watch' }
+              ]
+            : [
+                { id: 'all', label: 'All Items' },
+                { id: 'completed', label: typeFilter === 'game' ? 'Beaten' : 'Completed' },
+                { id: 'watching', label: typeFilter === 'game' ? 'Playing' : 'Watching' },
+                { id: 'pending', label: typeFilter === 'tv' ? 'Up Next' : 'Pending' },
+                { id: 'planned', label: 'Planned' },
+                typeFilter !== 'tv' && { id: 'backlog', label: 'Backlog' },
+                typeFilter === 'game' && { id: 'lists', label: 'Saved Games List' }
+              ].filter(Boolean)
+          ).map((tab) => {
+            const isActive = statusFilter === tab.id
+            const count = typeFilter === 'anime'
+              ? (tab.id === 'all'
+                  ? groupedTVShows.length
+                  : groupedTVShows.filter(s => matchStatus(s.virtualStatus, tab.id)).length)
+              : null
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setStatusFilter(tab.id)}
+                className={`relative pb-2 text-sm font-semibold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                  isActive
+                    ? 'text-violet-400'
+                    : 'text-slate-400 hover:text-slate-200'
                 }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+              >
+                <span>{tab.label}</span>
+                {count !== null && (
+                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold transition-colors ${
+                    isActive 
+                      ? 'bg-violet-600/30 text-violet-300 border border-violet-500/40' 
+                      : 'bg-slate-800/80 text-slate-400'
+                  }`}>
+                    {count}
+                  </span>
+                )}
+                {isActive && (
+                  <span className="absolute bottom-[-9px] left-0 right-0 h-[2.5px] bg-violet-500 rounded-full shadow-[0_0_8px_rgba(139,92,246,0.6)]" />
+                )}
+              </button>
+            )
+          })}
         </div>
 
-        {/* View Switcher: List vs Grid (Watching ONLY) */}
-        {statusFilter === 'watching' && (
-          <div className="flex items-center bg-slate-900/90 border border-slate-800 p-0.5 rounded-lg flex-shrink-0">
-            <button
-              onClick={() => {
-                setWatchingViewMode('list')
-                localStorage.setItem('cinelog_watching_view_mode', 'list')
-              }}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${watchingViewMode === 'list'
-                  ? 'bg-violet-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-slate-200'
+        {/* Action Controls: MAL Sync button for Anime + View Switcher */}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {typeFilter === 'anime' && (
+            <div className="relative" ref={refreshMenuRef}>
+              <button
+                onClick={() => setIsRefreshMenuOpen(prev => !prev)}
+                className={`p-2 rounded-xl border transition-all cursor-pointer flex items-center justify-center ${
+                  isFastSyncing
+                    ? 'bg-violet-600/25 border-violet-500/50 text-violet-300 shadow-md shadow-violet-500/20'
+                    : isRefreshMenuOpen
+                    ? 'bg-slate-800 border-slate-700 text-white'
+                    : 'bg-[#2e51a2]/20 hover:bg-[#2e51a2]/35 text-[#6894ea] hover:text-white border border-[#2e51a2]/40 hover:border-[#2e51a2]'
                 }`}
-              title="List View"
-            >
-              <List className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">List</span>
-            </button>
-            <button
-              onClick={() => {
-                setWatchingViewMode('grid')
-                localStorage.setItem('cinelog_watching_view_mode', 'grid')
-              }}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${watchingViewMode === 'grid'
-                  ? 'bg-violet-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-slate-200'
+                title="Refresh Anime Library"
+              >
+                <RefreshCw className={`w-4 h-4 ${isFastSyncing ? 'animate-spin text-violet-400' : ''}`} />
+              </button>
+
+              {isRefreshMenuOpen && (
+                <div className="absolute right-0 mt-2 w-64 bg-[#0d131f] border border-slate-800 rounded-xl p-1.5 shadow-2xl z-40 space-y-1 animate-scale-up">
+                  <button
+                    onClick={handleTriggerFastRefresh}
+                    disabled={isFastSyncing}
+                    className="w-full text-left p-2.5 rounded-lg hover:bg-slate-800/80 transition-colors cursor-pointer group flex items-start gap-2.5 disabled:opacity-50"
+                  >
+                    <div className="p-1.5 rounded-md bg-violet-600/20 text-violet-400 group-hover:bg-violet-600 group-hover:text-white transition-colors mt-0.5 flex-shrink-0">
+                      <Zap className="w-3.5 h-3.5" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-white group-hover:text-violet-300 transition-colors">
+                        Fast Refresh
+                      </div>
+                      <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                        Sync watching list & recent updates in background
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setIsRefreshMenuOpen(false)
+                      setIsMalSyncOpen(true)
+                    }}
+                    className="w-full text-left p-2.5 rounded-lg hover:bg-slate-800/80 transition-colors cursor-pointer group flex items-start gap-2.5"
+                  >
+                    <div className="p-1.5 rounded-md bg-[#2e51a2]/20 text-[#6894ea] group-hover:bg-[#2e51a2] group-hover:text-white transition-colors mt-0.5 flex-shrink-0">
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-bold text-white group-hover:text-[#6894ea] transition-colors">
+                        Hard Refresh
+                      </div>
+                      <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                        Full fetch of all anime with loading progress bar
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* View Switcher: List vs Grid (Watching ONLY) */}
+          {statusFilter === 'watching' && (
+            <div className="flex items-center bg-[#0d131f] border border-slate-800/80 p-1 rounded-xl flex-shrink-0 gap-1 shadow-inner">
+              <button
+                onClick={() => {
+                  setWatchingViewMode('list')
+                  localStorage.setItem('cinelog_watching_view_mode', 'list')
+                }}
+                className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                  watchingViewMode === 'list'
+                    ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
                 }`}
-              title="Grid View"
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Grid</span>
-            </button>
-          </div>
-        )}
+                title="List View"
+              >
+                <List className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => {
+                  setWatchingViewMode('grid')
+                  localStorage.setItem('cinelog_watching_view_mode', 'grid')
+                }}
+                className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                  watchingViewMode === 'grid'
+                    ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                }`}
+                title="Grid View"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Media Items */}
@@ -1201,173 +1550,180 @@ export default function MediaGrid({
                 return (
                   <div
                     key={cardId}
-                    className={`bg-slate-900/60 hover:bg-slate-900 border rounded-xl p-3 sm:p-4 transition-all duration-200 shadow-sm hover:shadow-lg hover:shadow-violet-900/10 group flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 ${
+                    className={`relative bg-[#0e1320]/95 hover:bg-[#121829] border rounded-2xl p-3 sm:p-4 transition-all duration-200 shadow-sm hover:shadow-lg hover:shadow-violet-900/10 group flex gap-3 sm:gap-4 items-center ${
                       isSelectMode && selectedIds.includes(cardId)
                         ? 'border-violet-500 ring-2 ring-violet-500/20 shadow-violet-500/5'
-                        : 'border-slate-800 hover:border-slate-700/80'
+                        : 'border-slate-800/80 hover:border-slate-700/80'
                     }`}
                   >
-                    <div className="flex items-center gap-3 sm:gap-4 flex-1 min-w-0">
-                      {/* Select Mode Checkbox */}
-                      {isSelectMode && (
-                        <div
-                          className="cursor-pointer flex-shrink-0"
-                          onClick={() => {
-                            setSelectedIds(prev =>
-                              prev.includes(cardId)
-                                ? prev.filter(id => id !== cardId)
-                                : [...prev, cardId]
-                            )
-                          }}
-                        >
-                          {selectedIds.includes(cardId) ? (
-                            <div className="bg-violet-600 border border-violet-500 text-white p-1 rounded-md shadow">
-                              <Check className="w-3.5 h-3.5 font-bold" />
-                            </div>
-                          ) : (
-                            <div className="bg-slate-950 border border-slate-700 p-1 rounded-md">
-                              <div className="w-3.5 h-3.5" />
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Poster */}
+                    {/* Select Mode Checkbox */}
+                    {isSelectMode && (
                       <div
-                        className="w-16 sm:w-20 aspect-[2/3] flex-shrink-0 rounded-lg overflow-hidden relative bg-slate-950 border border-slate-800/80 shadow-md cursor-pointer group/poster"
+                        className="cursor-pointer flex-shrink-0"
                         onClick={() => {
-                          if (isSelectMode) {
-                            setSelectedIds(prev =>
-                              prev.includes(cardId)
-                                ? prev.filter(id => id !== cardId)
-                                : [...prev, cardId]
-                            )
-                          } else {
-                            onItemClick && onItemClick(navItem)
-                          }
+                          setSelectedIds(prev =>
+                            prev.includes(cardId)
+                              ? prev.filter(id => id !== cardId)
+                              : [...prev, cardId]
+                          )
                         }}
                       >
-                        <img
-                          src={getPosterUrl(item.poster_path)}
-                          alt={item.title}
-                          className="w-full h-full object-cover group-hover/poster:scale-105 transition-transform duration-300"
-                          loading="lazy"
-                        />
-                        {!info.isMovie && info.totalSeasons > 1 && (
-                          <div className="absolute top-1 right-1 bg-slate-950/90 border border-slate-700/60 text-[9px] font-black px-1.5 py-0.5 rounded text-slate-300 tracking-wider">
-                            S{info.seasonNum}
+                        {selectedIds.includes(cardId) ? (
+                          <div className="bg-violet-600 border border-violet-500 text-white p-1 rounded-md shadow">
+                            <Check className="w-3.5 h-3.5 font-bold" />
+                          </div>
+                        ) : (
+                          <div className="bg-slate-950 border border-slate-700 p-1 rounded-md">
+                            <div className="w-3.5 h-3.5" />
                           </div>
                         )}
                       </div>
+                    )}
 
-                      {/* Info & Progress */}
-                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5 sm:gap-2">
-                        {/* Title & Badges */}
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h4
-                              className="text-sm sm:text-base font-bold text-white group-hover:text-violet-400 transition-colors cursor-pointer truncate max-w-lg"
-                              onClick={() => {
-                                if (isSelectMode) {
-                                  setSelectedIds(prev =>
-                                    prev.includes(cardId)
-                                      ? prev.filter(id => id !== cardId)
-                                      : [...prev, cardId]
-                                  )
-                                } else {
-                                  onItemClick && onItemClick(navItem)
-                                }
-                              }}
-                            >
-                              {info.displayTitle}
-                            </h4>
+                    {/* Poster Thumbnail */}
+                    <div
+                      className="w-[76px] sm:w-[88px] aspect-[2/3] flex-shrink-0 rounded-none overflow-hidden relative bg-slate-950 border border-slate-800/80 shadow-md cursor-pointer group/poster"
+                      onClick={() => {
+                        if (isSelectMode) {
+                          setSelectedIds(prev =>
+                            prev.includes(cardId)
+                              ? prev.filter(id => id !== cardId)
+                              : [...prev, cardId]
+                          )
+                        } else {
+                          onItemClick && onItemClick(navItem)
+                        }
+                      }}
+                    >
+                      <img
+                        src={getPosterUrl(item.poster_path)}
+                        alt={item.title}
+                        className="w-full h-full object-cover group-hover/poster:scale-105 transition-transform duration-300"
+                        loading="lazy"
+                      />
+                    </div>
 
-                            {!info.isMovie ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-violet-600/15 text-violet-300 border border-violet-500/30 whitespace-nowrap">
-                                Season {info.seasonNum}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-600/15 text-sky-300 border border-sky-500/30 whitespace-nowrap">
-                                Movie
-                              </span>
-                            )}
-
-                            {info.isAnime && (
-                              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 whitespace-nowrap">
-                                Anime
-                              </span>
-                            )}
-
-                            {info.totalSeasons > 1 && (
-                              <span className="text-[11px] text-slate-400 font-medium whitespace-nowrap">
-                                ({info.totalSeasons} Seasons)
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Episode Number and Name */}
-                          <div className="flex items-center gap-2 mt-1 text-xs">
-                            {!info.isMovie ? (
-                              <>
-                                <span className="font-bold text-violet-300 bg-violet-950/60 border border-violet-800/60 px-2 py-0.5 rounded text-[11px] whitespace-nowrap">
-                                  Ep {info.currentEpNum}
-                                </span>
-                                <span className="text-slate-200 font-medium truncate max-w-md">
-                                  {info.epName}
-                                </span>
-                              </>
-                            ) : (
-                              <span className="text-slate-400 text-xs font-medium">
-                                {item.release_year ? `${item.release_year} • ` : ''}Feature Film
-                              </span>
-                            )}
-                          </div>
+                    {/* Right Details Column */}
+                    <div className="flex-1 min-w-0 flex flex-col justify-between self-stretch py-0.5">
+                      {/* Top Row: Title */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h4
+                            className="text-base sm:text-lg font-bold text-white group-hover:text-violet-400 transition-colors cursor-pointer truncate"
+                            onClick={() => {
+                              if (isSelectMode) {
+                                setSelectedIds(prev =>
+                                  prev.includes(cardId)
+                                    ? prev.filter(id => id !== cardId)
+                                    : [...prev, cardId]
+                                )
+                              } else {
+                                onItemClick && onItemClick(navItem)
+                              }
+                            }}
+                            title={info.displayTitle}
+                          >
+                            {info.displayTitle}
+                          </h4>
+                          {info.isAnime && info.japaneseTitle && info.japaneseTitle.toLowerCase().trim() !== info.displayTitle.toLowerCase().trim() && (
+                            <p className="text-xs font-semibold text-violet-300/80 truncate mt-0.5">
+                              {info.japaneseTitle}
+                            </p>
+                          )}
                         </div>
+                      </div>
 
-                        {/* Season Progress Bar */}
-                        <div className="w-full pt-1">
-                          <div className="flex items-center justify-end text-[11px] font-semibold mb-1">
-                            <span className="text-slate-300">
+                      {/* Row 2: Subtitle (e.g. S1 · E3 Episode 3) */}
+                      <div className="text-xs sm:text-sm text-slate-300 font-medium flex items-center gap-1.5 truncate mt-0.5">
+                        {!info.isMovie ? (
+                          <>
+                            <span className="text-slate-300 font-semibold">
+                              S{info.seasonNum} · E{info.currentEpNum}
+                            </span>
+                            <span className="text-slate-400 font-normal truncate">
+                              {info.epName}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-slate-400 font-normal">
+                            {item.release_year ? `${item.release_year} · ` : ''}Feature Film
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Row 3 & 4: Progress Bar on left + [-] [+] Counter on right */}
+                      <div className="flex items-end justify-between gap-3 sm:gap-4 mt-2.5">
+                        {/* Progress Section */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between text-xs text-slate-400 font-medium mb-1.5">
+                            <span>
                               {!info.isMovie ? (
-                                <>
-                                  <span className="text-white font-bold">{info.rawEpProgress}</span> / {info.totalSeasonEps} eps
-                                  <span className="text-violet-400 font-bold ml-1.5">({info.progressPct}%)</span>
-                                </>
+                                <>{info.rawEpProgress} / {info.totalSeasonEps} episodes</>
                               ) : (
-                                <span className="text-violet-400 font-bold">Currently Watching</span>
+                                <>Currently Watching</>
                               )}
                             </span>
+                            <span>
+                              {!info.isMovie ? `${info.progressPct}%` : '50%'}
+                            </span>
                           </div>
-                          <div className="w-full h-2 bg-slate-950 border border-slate-800/80 rounded-full overflow-hidden">
+                          <div className="w-full h-2 bg-slate-800/80 rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-gradient-to-r from-violet-600 via-indigo-600 to-violet-400 rounded-full transition-all duration-300 shadow-sm shadow-violet-500/30"
-                              style={{ width: `${info.isMovie ? 50 : info.progressPct}%` }}
+                              className="h-full bg-gradient-to-r from-violet-600 via-purple-500 to-indigo-400 rounded-full transition-all duration-300 shadow-[0_0_10px_rgba(139,92,246,0.4)]"
+                              style={{ width: `${info.isMovie ? 50 : Math.min(100, Math.max(0, info.progressPct))}%` }}
                             />
                           </div>
                         </div>
+
+                        {/* Right Action Controls: MAL Edit button for Anime, [-][+] for TV shows, Check for Movies */}
+                        {(info.isAnime || typeFilter === 'anime') ? (
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                window.open(getAnimeMalEditUrl(item), '_blank')
+                              }}
+                              title="Edit on MyAnimeList"
+                              className="w-8 h-8 rounded-lg bg-[#2e51a2]/20 hover:bg-[#2e51a2]/40 text-[#6894ea] hover:text-white border border-[#2e51a2]/40 hover:border-[#2e51a2] flex items-center justify-center transition-all shadow-sm active:scale-95 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : !info.isMovie ? (
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <button
+                              onClick={(e) => handleQuickEpisodeChange(e, item, -1)}
+                              disabled={info.rawEpProgress <= 0}
+                              title="Previous Episode (-1)"
+                              className="w-8 h-8 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/60 flex items-center justify-center transition-all active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5 stroke-[2.5]" />
+                            </button>
+                            <button
+                              onClick={(e) => handleQuickEpisodeChange(e, item, 1)}
+                              disabled={info.rawEpProgress >= info.totalSeasonEps && info.totalSeasonEps > 0}
+                              title="Next Episode (+1)"
+                              className="w-8 h-8 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold flex items-center justify-center transition-all shadow-md shadow-violet-600/30 hover:shadow-violet-600/50 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <button
+                              onClick={async (e) => {
+                                e.stopPropagation()
+                                await onUpdateItem(item.id, { status: 'completed', updated_at: new Date().toISOString() })
+                              }}
+                              title="Mark Finished"
+                              className="w-8 h-8 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold flex items-center justify-center transition-all shadow-md shadow-violet-600/30 active:scale-95 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
-
-                    {/* Quick Episode Adjustment Controls (+ and - only) */}
-                    {!info.isMovie && (
-                      <div className="flex items-center gap-1.5 self-end sm:self-center flex-shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-800/60 w-full sm:w-auto justify-end">
-                        <button
-                          onClick={(e) => handleQuickEpisodeChange(e, item, -1)}
-                          disabled={info.rawEpProgress <= 0}
-                          title="Previous Episode (-1)"
-                          className="w-8 h-8 rounded-lg bg-slate-800/80 hover:bg-slate-750 border border-slate-700/60 text-slate-300 hover:text-white flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer active:scale-95"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={(e) => handleQuickEpisodeChange(e, item, 1)}
-                          title="Next Episode (+1)"
-                          className="w-8 h-8 rounded-lg bg-violet-600 hover:bg-violet-500 border border-violet-500 text-white flex items-center justify-center transition-all shadow-md shadow-violet-600/20 active:scale-95 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
                   </div>
                 )
               })}
@@ -1379,16 +1735,16 @@ export default function MediaGrid({
                 // For grouped TV shows, the id is the rep item's id;
                 // for multi-select we match on the representative id
                 const cardId = item.id
-                const isTV = item.type === 'tv'
+                const isTV = item.type === 'tv' || item.type === 'anime'
                 const totalSeas = item._totalSeasons ?? 0
 
-                // For TV groups, navigate via the ACTIVE (in-progress) season item
+                // For TV and Anime groups, navigate via the ACTIVE (in-progress) season item
                 const navItem = isTV ? (item._activeSeason || item._allSeasons?.[0] || item) : item
 
                 return (
                   <div
                     key={cardId}
-                    className={`group relative bg-slate-900/30 border rounded-xl overflow-hidden shadow-lg transition-all duration-300 ${isSelectMode && selectedIds.includes(cardId)
+                    className={`group relative bg-slate-900/30 border rounded-none overflow-hidden shadow-lg transition-all duration-300 ${isSelectMode && selectedIds.includes(cardId)
                         ? 'border-violet-500 ring-2 ring-violet-500/20 shadow-violet-500/5'
                         : 'border-slate-800 hover:border-slate-700/50'
                       }`}
@@ -1481,15 +1837,34 @@ export default function MediaGrid({
         </>
       ) : (
         /* Empty Grid State */
-        <div className="text-center py-20 border border-dashed border-slate-800 rounded-2xl max-w-md mx-auto mt-6">
-          <Filter className="w-12 h-12 text-slate-700 mx-auto mb-3" />
-          <h3 className="font-bold text-slate-400 mb-1">No items found</h3>
-          <p className="text-sm text-slate-500">
-            {searchQuery
-              ? 'Try clearing your search keyword.'
-              : `Your log for ${getTypeLabel().toLowerCase()} is empty.`}
-          </p>
-        </div>
+        typeFilter === 'anime' && !searchQuery ? (
+          <div className="text-center py-16 px-6 border border-slate-800/80 bg-slate-900/30 rounded-2xl max-w-md mx-auto mt-6 shadow-xl">
+            <div className="w-14 h-14 rounded-2xl bg-[#2e51a2]/20 border border-[#2e51a2]/30 text-[#6894ea] flex items-center justify-center mx-auto mb-4 shadow-lg shadow-[#2e51a2]/10">
+              <Sparkles className="w-7 h-7" />
+            </div>
+            <h3 className="text-lg font-bold text-white mb-2">Your Anime List is Empty</h3>
+            <p className="text-xs text-slate-400 leading-relaxed mb-6">
+              Connect your MyAnimeList profile or upload your MAL XML export to automatically track your Watching, Completed, On-Hold, Dropped, and Plan to Watch anime.
+            </p>
+            <button
+              onClick={() => setIsMalSyncOpen(true)}
+              className="inline-flex items-center gap-2 bg-[#2e51a2] hover:bg-[#254284] text-white font-bold py-2.5 px-5 rounded-xl text-xs transition-all shadow-lg shadow-[#2e51a2]/25 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Sync MyAnimeList Profile</span>
+            </button>
+          </div>
+        ) : (
+          <div className="text-center py-20 border border-dashed border-slate-800 rounded-2xl max-w-md mx-auto mt-6">
+            <Filter className="w-12 h-12 text-slate-700 mx-auto mb-3" />
+            <h3 className="font-bold text-slate-400 mb-1">No items found</h3>
+            <p className="text-sm text-slate-500">
+              {searchQuery
+                ? 'Try clearing your search keyword.'
+                : `Your log for ${getTypeLabel().toLowerCase()} is empty.`}
+            </p>
+          </div>
+        )
       )}
 
       {/* Floating Bulk Actions Bar */}
@@ -1526,8 +1901,10 @@ export default function MediaGrid({
                   <option value="completed">{typeFilter === 'game' ? 'Beaten' : 'Completed'}</option>
                   <option value="watching">{typeFilter === 'game' ? 'Playing' : 'Watching'}</option>
                   <option value="pending">{typeFilter === 'tv' ? 'Up Next' : 'Pending'}</option>
-                  <option value="planned">Planned (Watchlist)</option>
-                  {typeFilter !== 'tv' && <option value="backlog">Backlog</option>}
+                  {typeFilter === 'anime' && <option value="onhold">On-Hold</option>}
+                  {typeFilter === 'anime' && <option value="dropped">Dropped</option>}
+                  <option value="planned">{typeFilter === 'anime' ? 'Plan to watch' : 'Planned (Watchlist)'}</option>
+                  {typeFilter !== 'tv' && typeFilter !== 'anime' && <option value="backlog">Backlog</option>}
                 </select>
               </div>
 
@@ -1555,7 +1932,7 @@ export default function MediaGrid({
               )}
 
               {/* Sync with TMDB */}
-              {typeFilter !== 'game' && (
+              {typeFilter !== 'game' && typeFilter !== 'anime' && (
                 <button
                   onClick={handleBulkSyncTMDB}
                   disabled={selectedIds.length === 0 || isSyncing}
@@ -1614,6 +1991,17 @@ export default function MediaGrid({
           </div>
         </div>
       )}
+
+      {/* MyAnimeList Sync Modal */}
+      <MalSyncModal
+        isOpen={isMalSyncOpen}
+        onClose={() => setIsMalSyncOpen(false)}
+        onAddItems={onAddItems}
+        items={items}
+        onSyncSuccess={() => {
+          setStatusFilter('all')
+        }}
+      />
     </div>
   )
 }

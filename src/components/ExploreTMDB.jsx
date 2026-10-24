@@ -3,6 +3,8 @@ import { Search, Film, Tv, Plus, Check, Star, Calendar, Loader, ListChecks, Chec
 import { useNavigate, useLocation } from 'react-router-dom'
 import { fetchTMDB, getPosterUrl, isTMDBConfigured } from '../lib/tmdb'
 import { isFirebaseConfigured, loadFirebaseLists, updateFirebaseListItems, addFirebaseList, deleteFirebaseList } from '../lib/firebase'
+import { fetchAnilistDashboard, fetchAnilistBrowse } from '../lib/anilist'
+import { areTitlesMatching, getTitleString, findMatchingWatchlistItem } from '../lib/mediaUtils'
 
 const COUNTRY_MAP = {
   'US': 'United States',
@@ -66,6 +68,31 @@ const getItemMediaType = (item) => {
   if (item.profile_path) return 'person'
   if (item.logo_path) return 'company'
   return item.title ? 'movie' : 'tv'
+}
+
+export const isAnimeItem = (item) => {
+  if (!item) return false
+  const idStr = (item.id || item.tmdb_id || '').toString()
+  if (
+    idStr.startsWith('anilist_') || 
+    idStr.startsWith('mal_') || 
+    item.type === 'anime' || 
+    item.media_type === 'anime'
+  ) {
+    return true
+  }
+  
+  const isJapanese = 
+    item.original_language === 'ja' || 
+    (Array.isArray(item.origin_country) && item.origin_country.includes('JP')) || 
+    item.origin_country === 'JP' ||
+    item.origin_country?.[0] === 'JP'
+  
+  const isAnimation = 
+    (Array.isArray(item.genre_ids) && item.genre_ids.some(id => id === 16 || id === '16')) || 
+    (Array.isArray(item.genres) && item.genres.some(g => g.id === 16 || g.id === '16' || (typeof g.name === 'string' && g.name.toLowerCase() === 'animation')))
+  
+  return Boolean(isJapanese && isAnimation)
 }
 
 const getStatusLabelAndStyle = (status) => {
@@ -178,19 +205,18 @@ const CategoryRow = ({ title, subtitle, icon: Icon, items, watchedItems, openAdd
         {items.map((item) => {
           const mediaType = getItemMediaType(item)
           const isMovie = mediaType === 'movie'
-          const releaseDate = isMovie ? item.release_date : item.first_air_date
-          const releaseYear = releaseDate ? releaseDate.split('-')[0] : 'N/A'
+          const releaseDate = isMovie ? item.release_date : (item.first_air_date || item.release_date)
+          const releaseYear = releaseDate ? releaseDate.split('-')[0] : (item.release_year || 'N/A')
           const cardKey = item.id.toString()
-          const isSelected = !!selectedItems[cardKey]
+          const isSelected = !!selectedItems?.[cardKey]
 
-          const watched = watchedItems.find(wi =>
-            wi.type === mediaType && wi.tmdb_id === item.id.toString() && wi.status !== 'list_only'
-          )
+          const isAnime = isAnimeItem(item)
+          const watched = findMatchingWatchlistItem(item, watchedItems)
 
           return (
             <div
               key={cardKey}
-              className={`flex-shrink-0 w-24 sm:w-44 md:w-48 lg:w-[calc((100%-96px)/7)] group/card relative bg-slate-900/40 border rounded-2xl overflow-hidden shadow-lg transition-all duration-300 flex flex-col snap-start ${
+              className={`flex-shrink-0 w-24 sm:w-44 md:w-48 lg:w-[calc((100%-96px)/7)] group/card relative bg-slate-900/40 border rounded-none overflow-hidden shadow-lg transition-all duration-300 flex flex-col snap-start ${
                 isSelectMode && isSelected
                   ? 'border-violet-500 ring-2 ring-violet-500/20 shadow-violet-500/10'
                   : 'border-slate-800/80 hover:border-slate-700/80 hover:-translate-y-1'
@@ -208,14 +234,18 @@ const CategoryRow = ({ title, subtitle, icon: Icon, items, watchedItems, openAdd
                       else next[cardKey] = item
                       return next
                     })
+                  } else if (watched) {
+                    navigate(`/media/${watched.id}`)
+                  } else if (isAnime) {
+                    navigate(`/explore/anime/${item.id}`)
                   } else {
-                    navigate(`/explore/${mediaType}/${item.id}`)
+                    navigate(`/explore/${item.type || mediaType || 'tv'}/${item.id}`)
                   }
                 }}
               >
                 <img
                   src={getPosterUrl(item.poster_path)}
-                  alt={isMovie ? item.title : item.name}
+                  alt={item.title || item.name || 'Poster'}
                   className="w-full h-full object-cover transition-transform duration-500 group-hover/card:scale-105"
                   loading="lazy"
                 />
@@ -241,6 +271,18 @@ const CategoryRow = ({ title, subtitle, icon: Icon, items, watchedItems, openAdd
                   </div>
                 )}
               </div>
+
+              {isAnime ? (
+                <div className="p-2 sm:p-2.5">
+                  <h3 
+                    className="font-bold text-xs text-slate-200 line-clamp-1 group-hover/card:text-violet-400 transition-colors leading-tight cursor-pointer"
+                    title={item.title_english || item.title || item.name}
+                    onClick={() => navigate(`/explore/anime/${item.id}`)}
+                  >
+                    {item.title_english || item.title || item.name}
+                  </h3>
+                </div>
+              ) : null}
             </div>
           )
         })}
@@ -465,7 +507,7 @@ const ViewAllMovieTvView = ({
           const raw = (data.results || [])
             .filter(i => i.poster_path || i.title || i.name)
             .map(i => ({ ...i, media_type: i.media_type || (i.title ? 'movie' : 'tv') }))
-            .filter(i => i.media_type === 'movie' || i.media_type === 'tv')
+            .filter(i => (i.media_type === 'movie' || i.media_type === 'tv') && !isAnimeItem(i))
           setItems(raw)
           setTotalPages(Math.min(data.total_pages || 1, 500))
           return
@@ -484,7 +526,7 @@ const ViewAllMovieTvView = ({
             if (!active) return
             const raw = (data.results || [])
               .map(i => ({ ...i, media_type: i.media_type || (i.title ? 'movie' : 'tv') }))
-              .filter(i => i.media_type === 'movie' || i.media_type === 'tv')
+              .filter(i => (i.media_type === 'movie' || i.media_type === 'tv') && !isAnimeItem(i))
             setItems(raw)
             setTotalPages(Math.min(data.total_pages || 1, 500))
             return
@@ -494,13 +536,13 @@ const ViewAllMovieTvView = ({
             if (mediaType === 'movie') {
               const d = await fetchTMDB(epM, { page })
               if (!active) return
-              setItems((d.results || []).map(i => ({ ...i, media_type: 'movie' })))
+              setItems((d.results || []).map(i => ({ ...i, media_type: 'movie' })).filter(i => !isAnimeItem(i)))
               setTotalPages(Math.min(d.total_pages || 1, 500))
               return
             } else if (mediaType === 'tv') {
               const d = await fetchTMDB(epT, { page })
               if (!active) return
-              setItems((d.results || []).map(i => ({ ...i, media_type: 'tv' })))
+              setItems((d.results || []).map(i => ({ ...i, media_type: 'tv' })).filter(i => !isAnimeItem(i)))
               setTotalPages(Math.min(d.total_pages || 1, 500))
               return
             } else {
@@ -509,7 +551,7 @@ const ViewAllMovieTvView = ({
               const combined = [
                 ...(mD.results || []).map(i => ({ ...i, media_type: 'movie' })),
                 ...(tD.results || []).map(i => ({ ...i, media_type: 'tv' }))
-              ].sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0))
+              ].filter(i => !isAnimeItem(i)).sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0))
               setItems(combined)
               setTotalPages(Math.min(Math.max(mD.total_pages || 1, tD.total_pages || 1), 500))
               return
@@ -640,7 +682,7 @@ const ViewAllMovieTvView = ({
               const params = new URLSearchParams(window.location.search)
               params.delete('view')
               const qs = params.toString()
-              navigate(`/explore_tmdb${qs ? `?${qs}` : ''}`)
+              navigate(`/explore${qs ? `?${qs}` : ''}`)
             }}
             className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-700 transition-all cursor-pointer shadow-md"
             title="Back to Explore Feed"
@@ -919,13 +961,22 @@ const ViewAllMovieTvView = ({
                   const isMovie = mType === 'movie'
                   const titleStr = isMovie ? item.title : item.name
                   const releaseDate = isMovie ? item.release_date : item.first_air_date
-                  const watched = watchedItems.find(wi => wi.type === mType && wi.tmdb_id === item.id.toString() && wi.status !== 'list_only')
+                  const isGridAnime = isAnimeItem(item)
+                  const watched = findMatchingWatchlistItem(item, watchedItems)
 
                   return (
                     <div
                       key={`${mType}_${item.id}`}
-                      onClick={() => navigate(`/explore/${mType}/${item.id}`)}
-                      className="bg-[#0a0a0a] border border-slate-800 hover:border-violet-500/50 rounded-2xl overflow-hidden flex flex-col shadow-lg transition-all duration-300 hover:-translate-y-1 group/card cursor-pointer relative"
+                      onClick={() => {
+                        if (watched) {
+                          navigate(`/media/${watched.id}`)
+                        } else if (isGridAnime) {
+                          navigate(`/explore/anime/${item.id}`)
+                        } else {
+                          navigate(`/explore/${mType}/${item.id}`)
+                        }
+                      }}
+                      className="bg-[#0a0a0a] border border-slate-800 hover:border-violet-500/50 rounded-none overflow-hidden flex flex-col shadow-lg transition-all duration-300 hover:-translate-y-1 group/card cursor-pointer relative"
                     >
                       <div className="aspect-[2/3] w-full bg-slate-950 relative overflow-hidden">
                         {item.poster_path ? (
@@ -1136,8 +1187,8 @@ const DetailView = ({ detail, onBack, isFromState, watchedItems, onAddItem, navi
     if (worksSearchQuery.trim()) {
       const q = worksSearchQuery.toLowerCase()
       result = result.filter(item => 
-        (item.title && item.title.toLowerCase().includes(q)) ||
-        (item.name && item.name.toLowerCase().includes(q))
+        (getTitleString(item.title).toLowerCase().includes(q)) ||
+        (getTitleString(item.name).toLowerCase().includes(q))
       )
     }
 
@@ -1345,7 +1396,7 @@ const DetailView = ({ detail, onBack, isFromState, watchedItems, onAddItem, navi
 
           <div className="flex flex-col md:flex-row gap-6 sm:gap-8 items-start">
             {/* Poster / Logo */}
-            <div className={`w-32 sm:w-40 aspect-[2/3] rounded-2xl overflow-hidden border shadow-2xl flex-shrink-0 flex items-center justify-center ${!isPerson ? 'bg-white border-slate-200 p-4' : 'bg-slate-950 border-slate-800'}`}>
+            <div className={`w-32 sm:w-40 aspect-[2/3] rounded-none overflow-hidden border shadow-2xl flex-shrink-0 flex items-center justify-center ${!isPerson ? 'bg-white border-slate-200 p-4' : 'bg-slate-950 border-slate-800'}`}>
               {isPerson ? (
                 <img 
                   src={getPosterUrl(data.profile_path)} 
@@ -1622,7 +1673,7 @@ const DetailView = ({ detail, onBack, isFromState, watchedItems, onAddItem, navi
                 return (
                   <div
                     key={cardKey}
-                    className={`group/card relative rounded-2xl overflow-hidden shadow-lg transition-all duration-300 ${
+                    className={`group/card relative rounded-none overflow-hidden shadow-lg transition-all duration-300 ${
                       fadeWatched && watched ? 'opacity-30 grayscale-[30%] brightness-[60%] hover:opacity-100 hover:grayscale-0 hover:brightness-100' : ''
                     }`}
                   >
@@ -1787,18 +1838,25 @@ export default function ExploreTMDB({
   isSelectMode,
   setIsSelectMode
 }) {
-  const [searchFilter, setSearchFilter] = useState('movie_tv') // 'movie_tv' | 'person' | 'company'
+  const [searchFilter, setSearchFilter] = useState('movie_tv') // 'movie_tv' | 'anime' | 'person' | 'company'
   const [searchResults, setSearchResults] = useState([])
+  const [animeSearchResults, setAnimeSearchResults] = useState([])
   const [isSearching, setIsSearching] = useState(false)
   const [activeDetail, setActiveDetail] = useState(null) // { type: 'person' | 'company', id: string, name: string }
   const [wasStateDeepLink, setWasStateDeepLink] = useState(false)
   
-  // Curated Explore Rows Data
+  // Curated Explore Rows Data - TMDB
   const [trending, setTrending] = useState([])
   const [onAirTV, setOnAirTV] = useState([])
   const [trendingIndian, setTrendingIndian] = useState([])
   const [topMovies, setTopMovies] = useState([])
   const [topTV, setTopTV] = useState([])
+
+  // Curated Explore Rows Data - AniList
+  const [trendingAnime, setTrendingAnime] = useState([])
+  const [popularAnime, setPopularAnime] = useState([])
+  const [topRatedAnime, setTopRatedAnime] = useState([])
+  const [onAirAnime, setOnAirAnime] = useState([])
   
   const [loadingFeed, setLoadingFeed] = useState(true)
   const [error, setError] = useState('')
@@ -1823,13 +1881,6 @@ export default function ExploreTMDB({
 
   // Handle direct navigation to deep-linked details (e.g. from Media Details cast list)
   useEffect(() => {
-    if (location.state?.activeDetail) {
-      setActiveDetail(location.state.activeDetail)
-      setWasStateDeepLink(true)
-      window.history.replaceState({}, document.title)
-      return
-    }
-
     // Parse query parameters (?type=person&id=123&name=Actor)
     const params = new URLSearchParams(location.search)
     const type = params.get('type')
@@ -1838,6 +1889,9 @@ export default function ExploreTMDB({
 
     if (type && id) {
       setActiveDetail({ type, id: parseInt(id) || id, name: name ? decodeURIComponent(name) : '' })
+      setWasStateDeepLink(true)
+    } else if (location.state?.activeDetail) {
+      setActiveDetail(location.state.activeDetail)
       setWasStateDeepLink(true)
     } else {
       setActiveDetail(null)
@@ -1867,29 +1921,45 @@ export default function ExploreTMDB({
     fetchLists()
   }, [user, isCloud])
 
-  // Load All Explore Feed Categories on Mount
+  // Load All Explore Feed Categories (TMDB + AniList) on Mount
   useEffect(() => {
     const loadExploreFeed = async () => {
       setLoadingFeed(true)
       setError('')
       try {
-        const [trRes, onAirTVRes, indMovieRes, topMRes, topTVRes] = await Promise.all([
+        const [trRes, onAirTVRes, indMovieRes, topMRes, topTVRes, anilistRes] = await Promise.allSettled([
           fetchTMDB('/trending/all/week'),
           fetchTMDB('/tv/on_the_air'),
           fetchTMDB('/discover/movie', { with_origin_country: 'IN', sort_by: 'popularity.desc' }),
           fetchTMDB('/movie/top_rated'),
-          fetchTMDB('/tv/top_rated')
+          fetchTMDB('/tv/top_rated'),
+          fetchAnilistDashboard()
         ])
 
-        setTrending((trRes.results || []).filter(i => i.poster_path))
-        setOnAirTV((onAirTVRes.results || []).map(i => ({ ...i, media_type: 'tv' })).filter(i => i.poster_path))
-        setTrendingIndian((indMovieRes.results || []).map(i => ({ ...i, media_type: 'movie' })).filter(i => i.poster_path))
-
-        setTopMovies((topMRes.results || []).map(i => ({ ...i, media_type: 'movie' })).filter(i => i.poster_path))
-        setTopTV((topTVRes.results || []).map(i => ({ ...i, media_type: 'tv' })).filter(i => i.poster_path))
+        if (trRes.status === 'fulfilled' && trRes.value) {
+          setTrending((trRes.value.results || []).filter(i => i.poster_path && !isAnimeItem(i)))
+        }
+        if (onAirTVRes.status === 'fulfilled' && onAirTVRes.value) {
+          setOnAirTV((onAirTVRes.value.results || []).map(i => ({ ...i, media_type: 'tv' })).filter(i => i.poster_path && !isAnimeItem(i)))
+        }
+        if (indMovieRes.status === 'fulfilled' && indMovieRes.value) {
+          setTrendingIndian((indMovieRes.value.results || []).map(i => ({ ...i, media_type: 'movie' })).filter(i => i.poster_path && !isAnimeItem(i)))
+        }
+        if (topMRes.status === 'fulfilled' && topMRes.value) {
+          setTopMovies((topMRes.value.results || []).map(i => ({ ...i, media_type: 'movie' })).filter(i => i.poster_path && !isAnimeItem(i)))
+        }
+        if (topTVRes.status === 'fulfilled' && topTVRes.value) {
+          setTopTV((topTVRes.value.results || []).map(i => ({ ...i, media_type: 'tv' })).filter(i => i.poster_path && !isAnimeItem(i)))
+        }
+        if (anilistRes.status === 'fulfilled' && anilistRes.value) {
+          setTrendingAnime((anilistRes.value.trending || []).filter(i => i.poster_path))
+          setPopularAnime((anilistRes.value.popular || []).filter(i => i.poster_path))
+          setTopRatedAnime((anilistRes.value.topRated || []).filter(i => i.poster_path))
+          setOnAirAnime((anilistRes.value.onAir || []).filter(i => i.poster_path))
+        }
       } catch (err) {
-        console.error('Failed to fetch TMDB Explore feed:', err)
-        setError('Failed to load explore content from TMDB. Please check your API key in Settings.')
+        console.error('Failed to fetch Explore feed:', err)
+        setError('Failed to load explore content. Please check your connection and settings.')
       } finally {
         setLoadingFeed(false)
       }
@@ -1898,7 +1968,7 @@ export default function ExploreTMDB({
     loadExploreFeed()
   }, [])
 
-  // Hero Banner Auto-slide Timer (5 seconds)
+  // Hero Banner Auto-slide Timer (30 seconds)
   useEffect(() => {
     if (trending.length === 0 || isPaused) return
     const timer = setInterval(() => {
@@ -1907,10 +1977,11 @@ export default function ExploreTMDB({
     return () => clearInterval(timer)
   }, [trending.length, isPaused])
 
-  // Live Unified Search (including People and Companies)
+  // Live Unified Search (including Anime, People, and Companies)
   useEffect(() => {
     if (query.trim().length < 3) {
       setSearchResults([])
+      setAnimeSearchResults([])
       setIsSearching(false)
       return
     }
@@ -1918,28 +1989,36 @@ export default function ExploreTMDB({
     setIsSearching(true)
     const timer = setTimeout(async () => {
       try {
-        const [multiData, companyData] = await Promise.all([
+        const [multiData, companyData, anilistData] = await Promise.allSettled([
           fetchTMDB('/search/multi', { query: query.trim() }),
-          fetchTMDB('/search/company', { query: query.trim() })
+          fetchTMDB('/search/company', { query: query.trim() }),
+          fetchAnilistBrowse({ search: query.trim(), page: 1, perPage: 24 })
         ])
 
-        const multiResults = (multiData.results || []).map(i => {
+        const multiResults = (multiData.status === 'fulfilled' && multiData.value?.results ? multiData.value.results : []).map(i => {
           if (i.media_type === 'person') {
             return { ...i, media_type: 'person' }
           }
           return i
         })
 
-        const companyResults = (companyData.results || []).map(i => ({
+        const companyResults = (companyData.status === 'fulfilled' && companyData.value?.results ? companyData.value.results : []).map(i => ({
           ...i,
           media_type: 'company'
         }))
 
-        // Combine all results, filtering out items that lack image path AND name/title
+        // Combine TMDB results
         const combined = [...multiResults, ...companyResults].filter(i => 
           i.poster_path || i.profile_path || i.logo_path || i.title || i.name
         )
         setSearchResults(combined)
+
+        // AniList anime results
+        if (anilistData.status === 'fulfilled' && anilistData.value?.items) {
+          setAnimeSearchResults(anilistData.value.items.filter(i => i.poster_path || i.title))
+        } else {
+          setAnimeSearchResults([])
+        }
       } catch (err) {
         console.error('Search error:', err)
       } finally {
@@ -2114,14 +2193,16 @@ export default function ExploreTMDB({
 
   const isDemo = !isTMDBConfigured()
 
-  // Filtered search results
-  const filteredSearchResults = searchResults.filter(item => {
-    const type = getItemMediaType(item)
-    if (searchFilter === 'movie_tv') return type === 'movie' || type === 'tv'
-    if (searchFilter === 'person') return type === 'person'
-    if (searchFilter === 'company') return type === 'company'
-    return false
-  })
+  // Active search results based on filter tab
+  const activeSearchResults = searchFilter === 'anime'
+    ? animeSearchResults
+    : searchResults.filter(item => {
+        const type = getItemMediaType(item)
+        if (searchFilter === 'movie_tv') return (type === 'movie' || type === 'tv') && !isAnimeItem(item)
+        if (searchFilter === 'person') return type === 'person'
+        if (searchFilter === 'company') return type === 'company'
+        return false
+      })
 
   // Active Hero Slide Item
   const featuredSlides = trending.slice(0, 8)
@@ -2133,15 +2214,14 @@ export default function ExploreTMDB({
     const isTV = mediaType === 'tv'
     const isPerson = mediaType === 'person'
     const isCompany = mediaType === 'company'
+    const isAnime = searchFilter === 'anime' || isAnimeItem(item)
 
-    const releaseDate = isMovie ? item.release_date : isTV ? item.first_air_date : null
-    const releaseYear = releaseDate ? releaseDate.split('-')[0] : (isPerson && item.known_for_department ? item.known_for_department : isCompany ? 'Studio' : 'N/A')
+    const releaseDate = isMovie ? item.release_date : isTV ? (item.first_air_date || item.release_date) : null
+    const releaseYear = releaseDate ? releaseDate.split('-')[0] : (isPerson && item.known_for_department ? item.known_for_department : isCompany ? 'Studio' : (item.release_year || 'N/A'))
     const cardKey = `${mediaType}_${item.id}`
     const isSelected = !!selectedItems[cardKey]
 
-    const watched = (isMovie || isTV) && watchedItems.find(wi =>
-      wi.type === mediaType && wi.tmdb_id === item.id.toString() && wi.status !== 'list_only'
-    )
+    const watched = (isMovie || isTV || isAnime) && findMatchingWatchlistItem(item, watchedItems)
 
     const cardImage = isPerson 
       ? (item.profile_path ? getPosterUrl(item.profile_path) : null)
@@ -2155,7 +2235,7 @@ export default function ExploreTMDB({
         className={`group/card relative transition-all duration-300 flex flex-col ${
           isPerson 
             ? 'bg-transparent border-transparent shadow-none' 
-            : 'bg-slate-900/40 border border-slate-800 hover:border-slate-700/80 rounded-2xl overflow-hidden shadow-lg'
+            : 'bg-slate-900/40 border border-slate-800 hover:border-slate-700/80 rounded-none overflow-hidden shadow-lg'
         } ${
           isRowItem 
             ? isPerson 
@@ -2178,7 +2258,7 @@ export default function ExploreTMDB({
             isPerson 
               ? 'aspect-square rounded-full w-24 h-24 sm:w-28 sm:h-28 mx-auto mt-6 mb-3 bg-slate-950 border border-slate-800 shadow-inner' 
               : isCompany 
-              ? 'aspect-square w-full bg-white p-4 flex items-center justify-center rounded-2xl border border-slate-800' 
+              ? 'aspect-square w-full bg-white p-4 flex items-center justify-center rounded-none border border-slate-800' 
               : 'aspect-[2/3] w-full bg-slate-950'
           }`}
           onClick={() => {
@@ -2193,8 +2273,12 @@ export default function ExploreTMDB({
             } else {
               if (isPerson || isCompany) {
                 setActiveDetail({ type: mediaType, id: item.id, name: item.name })
+              } else if (watched) {
+                navigate(`/media/${watched.id}`)
+              } else if (isAnime) {
+                navigate(`/explore/anime/${item.id}`)
               } else {
-                navigate(`/explore/${mediaType}/${item.id}`)
+                navigate(`/explore/${item.type || mediaType || 'tv'}/${item.id}`)
               }
             }
           }}
@@ -2241,6 +2325,15 @@ export default function ExploreTMDB({
               {item.name || item.title}
             </h3>
           </div>
+        ) : isAnime ? (
+          <div className="p-2 sm:p-2.5">
+            <h3 
+              className="font-bold text-xs text-slate-200 line-clamp-1 group-hover/card:text-violet-400 transition-colors leading-tight"
+              title={item.title_english || item.title || item.name}
+            >
+              {item.title_english || item.title || item.name}
+            </h3>
+          </div>
         ) : null}
       </div>
     )
@@ -2255,7 +2348,12 @@ export default function ExploreTMDB({
           detail={activeDetail} 
           onBack={() => {
             if (wasStateDeepLink) {
-              navigate(-1)
+              if (window.history.state && typeof window.history.state.idx === 'number' && window.history.state.idx > 0) {
+                navigate(-1)
+              } else {
+                setActiveDetail(null)
+                navigate('/explore', { replace: true })
+              }
             } else {
               setActiveDetail(null)
             }
@@ -2280,6 +2378,13 @@ export default function ExploreTMDB({
 
 
           {/* Featured Slideshow Banner (Only when not searching) */}
+          {query.trim().length < 3 && loadingFeed && featuredSlides.length === 0 && (
+            <div className="w-full h-52 sm:h-64 md:h-80 rounded-2xl sm:rounded-3xl bg-slate-900/80 border border-slate-800/50 mb-8 p-6 sm:p-8 flex flex-col justify-end gap-3 animate-pulse shadow-xl">
+              <div className="h-5 w-24 rounded-full bg-slate-800/80" />
+              <div className="h-8 w-2/3 max-w-md rounded-xl bg-slate-800/90" />
+              <div className="h-3.5 w-1/2 max-w-sm rounded bg-slate-800/50 hidden sm:block" />
+            </div>
+          )}
           {query.trim().length < 3 && featuredSlides.length > 0 && (
             <div
               className="relative w-screen left-1/2 -translate-x-1/2 min-h-[380px] sm:min-h-[440px] md:min-h-[480px] overflow-hidden shadow-2xl transition-all duration-700 group/hero mb-8"
@@ -2315,20 +2420,6 @@ export default function ExploreTMDB({
                       {/* Slide Details Content Wrapper (Constrained and centered) */}
                       <div className="relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-10">
                         <div className="max-w-2xl space-y-4">
-                          {/* Media Type & Trending Pill */}
-                          <div className="hidden sm:flex items-center gap-2">
-                            <span className="flex items-center gap-1 text-[11px] font-extrabold uppercase px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 backdrop-blur-md">
-                              <Flame className="w-3.5 h-3.5 text-amber-400 fill-amber-400" /> #{idx + 1} Trending This Week
-                            </span>
-                            <span className={`text-[11px] font-extrabold uppercase px-2.5 py-1 rounded-lg backdrop-blur-md border ${
-                              getItemMediaType(slide) === 'movie' 
-                                ? 'bg-sky-500/20 border-sky-400/40 text-sky-300' 
-                                : 'bg-indigo-500/20 border-indigo-400/40 text-indigo-300'
-                            }`}>
-                              {getItemMediaType(slide) === 'movie' ? 'Movie' : 'TV Show'}
-                            </span>
-                          </div>
-
                           {/* Title */}
                           <h1 className="text-2xl sm:text-4xl md:text-5xl font-black text-white tracking-tight leading-tight drop-shadow-md">
                             {slide.title || slide.name}
@@ -2340,11 +2431,15 @@ export default function ExploreTMDB({
                               <Star className="w-4 h-4 fill-amber-400" />
                               {(slide.vote_average || 0).toFixed(1)} TMDB
                             </span>
-                            <span className="hidden sm:inline-block bg-slate-900/80 border border-slate-800 px-2.5 py-1 rounded-lg">
-                              {slide.release_date ? slide.release_date.split('-')[0] : (slide.first_air_date ? slide.first_air_date.split('-')[0] : 'N/A')}
+                            <span className={`text-[11px] font-extrabold uppercase px-2.5 py-1 rounded-lg backdrop-blur-md border ${
+                              getItemMediaType(slide) === 'movie' 
+                                ? 'bg-sky-500/20 border-sky-400/40 text-sky-300' 
+                                : 'bg-indigo-500/20 border-indigo-400/40 text-indigo-300'
+                            }`}>
+                              {getItemMediaType(slide) === 'movie' ? 'Movie' : 'TV Show'}
                             </span>
-                            <span className="hidden sm:inline-block bg-slate-900/80 border border-slate-800 px-2.5 py-1 rounded-lg uppercase">
-                              {slide.original_language || 'EN'}
+                            <span className="bg-slate-900/80 border border-slate-800 px-2.5 py-1 rounded-lg">
+                              {slide.release_date ? slide.release_date.split('-')[0] : (slide.first_air_date ? slide.first_air_date.split('-')[0] : 'N/A')}
                             </span>
                           </div>
 
@@ -2444,6 +2539,14 @@ export default function ExploreTMDB({
                 <Film className="w-3 h-3" /> Movies & TV
               </button>
               <button
+                onClick={() => setSearchFilter('anime')}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                  searchFilter === 'anime' ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Tv className="w-3 h-3" /> Anime
+              </button>
+              <button
                 onClick={() => setSearchFilter('person')}
                 className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer ${
                   searchFilter === 'person' ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
@@ -2467,7 +2570,7 @@ export default function ExploreTMDB({
               <Loader className="w-8 h-8 animate-spin text-violet-500" />
               <span className="text-sm">Searching...</span>
             </div>
-          ) : filteredSearchResults.length === 0 ? (
+          ) : activeSearchResults.length === 0 ? (
             <div className="text-center py-20 text-slate-500 border border-dashed border-slate-800 rounded-2xl max-w-md mx-auto">
               <Film className="w-10 h-10 text-slate-700 mx-auto mb-2" />
               <h3 className="font-bold text-slate-400">No results found</h3>
@@ -2476,7 +2579,7 @@ export default function ExploreTMDB({
           ) : (
             /* Grid layout mode */
             <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-3 sm:gap-6">
-              {filteredSearchResults.map(item => renderCard(item, false))}
+              {activeSearchResults.map(item => renderCard(item, false))}
             </div>
           )}
         </div>
@@ -2488,13 +2591,29 @@ export default function ExploreTMDB({
 
           {/* CATEGORY ROWS FEED */}
           {loadingFeed ? (
-            <div className="flex flex-col items-center justify-center py-20 gap-3 text-slate-400">
-              <Loader className="w-8 h-8 animate-spin text-violet-500" />
-              <span className="text-sm">Fetching TMDB catalog categories...</span>
+            <div className="space-y-6 sm:space-y-8 animate-pulse py-2">
+              {[...Array(3)].map((_, rowIdx) => (
+                <div key={rowIdx} className="space-y-3 sm:space-y-4">
+                  <div className="space-y-1">
+                    <div className="h-5 w-44 rounded-lg bg-slate-800/80" />
+                    <div className="h-3 w-64 rounded bg-slate-800/40" />
+                  </div>
+                  <div className="flex gap-3 sm:gap-4 overflow-hidden py-1">
+                    {[...Array(7)].map((_, cardIdx) => (
+                      <div
+                        key={cardIdx}
+                        className="w-28 sm:w-36 md:w-44 flex-shrink-0 aspect-[2/3] rounded-none bg-[#101424]/60 border border-slate-800/40 p-2"
+                      >
+                        <div className="w-full h-full rounded-none bg-slate-800/50" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
           ) : (
             <div className="space-y-4 sm:space-y-6">
-              {/* Row 1: Trending This Week */}
+              {/* Row 1: Trending This Week (Movies & TV) */}
               <CategoryRow
                 title="Trending This Week"
                 subtitle="Top rated Movies & TV shows buzzing right now"
@@ -2508,12 +2627,27 @@ export default function ExploreTMDB({
                 setSelectedItems={setSelectedItems}
               />
 
-              {/* Row 2: On Air TV Shows */}
+              {/* Row 2: Trending Anime */}
               <CategoryRow
-                title="On Air TV Shows"
-                subtitle="TV series currently airing episodes this week"
+                title="Trending Anime"
+                subtitle="Most popular anime series buzzing right now"
+                icon={Flame}
+                items={trendingAnime}
+                watchedItems={watchedItems}
+                openAddDialog={openAddDialog}
+                navigate={navigate}
+                isSelectMode={isSelectMode}
+                selectedItems={selectedItems}
+                setSelectedItems={setSelectedItems}
+              />
+
+
+              {/* Row 4: Currently Airing Anime */}
+              <CategoryRow
+                title="Currently Airing Anime"
+                subtitle="Anime series broadcasting new weekly episodes"
                 icon={Tv}
-                items={onAirTV}
+                items={onAirAnime}
                 watchedItems={watchedItems}
                 openAddDialog={openAddDialog}
                 navigate={navigate}
@@ -2522,21 +2656,7 @@ export default function ExploreTMDB({
                 setSelectedItems={setSelectedItems}
               />
 
-              {/* Row 3: Trending Indian Movies */}
-              <CategoryRow
-                title="Trending Indian Movies"
-                subtitle="Top trending movies in India"
-                icon={Sparkles}
-                items={trendingIndian}
-                watchedItems={watchedItems}
-                openAddDialog={openAddDialog}
-                navigate={navigate}
-                isSelectMode={isSelectMode}
-                selectedItems={selectedItems}
-                setSelectedItems={setSelectedItems}
-              />
-
-              {/* Row 4: Top Rated Movies */}
+              {/* Row 5: Top Rated Movies */}
               <CategoryRow
                 title="Top Rated Movies"
                 subtitle="Critically acclaimed cinematic masterpieces"
@@ -2550,12 +2670,54 @@ export default function ExploreTMDB({
                 setSelectedItems={setSelectedItems}
               />
 
-              {/* Row 5: Top Rated TV Shows */}
+              {/* Row 6: Top Rated Anime */}
+              <CategoryRow
+                title="Top Rated Anime"
+                subtitle="Highest rated anime of all time"
+                icon={Trophy}
+                items={topRatedAnime}
+                watchedItems={watchedItems}
+                openAddDialog={openAddDialog}
+                navigate={navigate}
+                isSelectMode={isSelectMode}
+                selectedItems={selectedItems}
+                setSelectedItems={setSelectedItems}
+              />
+
+              {/* Row 7: Top Rated TV Shows */}
               <CategoryRow
                 title="Top Rated TV Shows"
                 subtitle="Highest rated television series of all time"
                 icon={Trophy}
                 items={topTV}
+                watchedItems={watchedItems}
+                openAddDialog={openAddDialog}
+                navigate={navigate}
+                isSelectMode={isSelectMode}
+                selectedItems={selectedItems}
+                setSelectedItems={setSelectedItems}
+              />
+
+              {/* Row 8: All-Time Popular Anime */}
+              <CategoryRow
+                title="All-Time Popular Anime"
+                subtitle="Most watched and celebrated anime favorites"
+                icon={Sparkles}
+                items={popularAnime}
+                watchedItems={watchedItems}
+                openAddDialog={openAddDialog}
+                navigate={navigate}
+                isSelectMode={isSelectMode}
+                selectedItems={selectedItems}
+                setSelectedItems={setSelectedItems}
+              />
+
+              {/* Row 9: Trending Indian Movies */}
+              <CategoryRow
+                title="Trending Indian Movies"
+                subtitle="Top trending movies in India"
+                icon={Sparkles}
+                items={trendingIndian}
                 watchedItems={watchedItems}
                 openAddDialog={openAddDialog}
                 navigate={navigate}

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { Search, Flame, Sparkles, Trophy, Tv, Plus, Check, Star, Play, Info, ChevronLeft, ChevronRight, X, Calendar, Edit, MessageSquare, BookOpen, Clock } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { fetchAnilistDashboard, fetchAnilistBrowse } from '../lib/anilist'
+import { findMatchingWatchlistItem } from '../lib/mediaUtils'
 
 // Sub-component for horizontal scrolling category rows
 const CategoryRow = ({ title, icon: Icon, items, watchedItems, openAddDialog, navigate }) => {
@@ -19,7 +20,7 @@ const CategoryRow = ({ title, icon: Icon, items, watchedItems, openAddDialog, na
   }
 
   const getWatchedInstance = (item) => {
-    return watchedItems.find(wi => wi.tmdb_id === item.tmdb_id && wi.status !== 'list_only')
+    return findMatchingWatchlistItem(item, watchedItems)
   }
 
   if (!items || items.length === 0) return null
@@ -65,7 +66,7 @@ const CategoryRow = ({ title, icon: Icon, items, watchedItems, openAddDialog, na
           return (
             <div
               key={item.id}
-              className="flex-shrink-0 w-36 sm:w-44 md:w-48 group/card relative bg-slate-900/40 border border-slate-800/80 hover:border-slate-700/80 rounded-2xl overflow-hidden shadow-lg transition-all duration-300 flex flex-col snap-start hover:-translate-y-1"
+              className="flex-shrink-0 w-36 sm:w-44 md:w-48 group/card relative bg-slate-900/40 border border-slate-800/80 hover:border-slate-700/80 rounded-none overflow-hidden shadow-lg transition-all duration-300 flex flex-col snap-start hover:-translate-y-1"
             >
               {/* Cover Image */}
               <div 
@@ -91,12 +92,15 @@ const CategoryRow = ({ title, icon: Icon, items, watchedItems, openAddDialog, na
 
               {/* Title & Action */}
               <div className="p-3 flex flex-col justify-between flex-grow">
-                <h3 
-                  className="font-bold text-xs text-slate-200 line-clamp-2 group-hover/card:text-violet-400 transition-colors cursor-pointer"
-                  onClick={() => navigate(`/explore/${item.type}/${item.id}`)}
-                >
-                  {item.title}
-                </h3>
+                <div>
+                  <h3 
+                    className="font-bold text-xs text-slate-200 line-clamp-2 group-hover/card:text-violet-400 transition-colors cursor-pointer"
+                    onClick={() => navigate(`/explore/${item.type}/${item.id}`)}
+                    title={item.title_english || item.title}
+                  >
+                    {item.title_english || item.title}
+                  </h3>
+                </div>
               </div>
             </div>
           )
@@ -256,7 +260,7 @@ export default function ExploreAnilist({ watchedItems, onAddItem, onRemoveItem, 
                   return (
                     <div
                       key={item.id}
-                      className="group relative bg-slate-900/40 border border-slate-800 hover:border-slate-700/60 rounded-2xl overflow-hidden shadow-lg transition-all duration-300 flex flex-col h-full hover:-translate-y-1"
+                      className="group relative bg-slate-900/40 border border-slate-800 hover:border-slate-700/60 rounded-none overflow-hidden shadow-lg transition-all duration-300 flex flex-col h-full hover:-translate-y-1"
                     >
                       <div 
                         className="aspect-[2/3] w-full relative overflow-hidden bg-slate-950 cursor-pointer"
@@ -278,12 +282,19 @@ export default function ExploreAnilist({ watchedItems, onAddItem, onRemoveItem, 
                       </div>
 
                       <div className="p-4 flex flex-col justify-between flex-grow">
-                        <h3 
-                          className="font-bold text-sm text-slate-200 line-clamp-2 group-hover:text-violet-400 transition-colors cursor-pointer"
-                          onClick={() => navigate(`/explore/${item.type}/${item.id}`)}
-                        >
-                          {item.title}
-                        </h3>
+                        <div>
+                          <h3 
+                            className="font-bold text-sm text-slate-200 line-clamp-2 group-hover:text-violet-400 transition-colors cursor-pointer"
+                            onClick={() => navigate(`/explore/${item.type}/${item.id}`)}
+                          >
+                            {item.title}
+                          </h3>
+                          {item.title_romaji && item.title_romaji.toLowerCase().trim() !== item.title.toLowerCase().trim() && (
+                            <p className="text-xs font-medium text-violet-300/80 truncate mt-1">
+                              {item.title_romaji}
+                            </p>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )
@@ -355,7 +366,7 @@ export default function ExploreAnilist({ watchedItems, onAddItem, onRemoveItem, 
                 </div>
 
                 <h2 className="text-2xl sm:text-4xl font-extrabold text-white mb-2 leading-tight drop-shadow-md">
-                  {heroItem.title}
+                  {heroItem.title_english || heroItem.title}
                 </h2>
 
                 <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-350 mb-3 sm:mb-4">

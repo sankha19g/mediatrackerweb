@@ -3,6 +3,7 @@ const ANILIST_API_URL = 'https://graphql.anilist.co'
 
 const MEDIA_FIELDS = `
   id
+  idMal
   title {
     romaji
     english
@@ -56,6 +57,34 @@ async function fetchFromAnilist(query, variables = {}) {
   }
 }
 
+// Normalize common Japanese Romaji joined particles for AniList search
+export const normalizeAnimeSearchQuery = (rawQuery) => {
+  if (!rawQuery || typeof rawQuery !== 'string') return ''
+  let q = rawQuery.trim()
+
+  const particlePairs = [
+    [/\bbokuno\b/gi, 'boku no'],
+    [/\bshingekino\b/gi, 'shingeki no'],
+    [/\bkimetsuno\b/gi, 'kimetsu no'],
+    [/\bkurokono\b/gi, 'kuroko no'],
+    [/\bnanatsuno\b/gi, 'nanatsu no'],
+    [/\byakusokuno\b/gi, 'yakusoku no'],
+    [/\btatenoyuusha\b/gi, 'tate no yuusha'],
+    [/\bkonosuba\b/gi, 'kono suba'],
+    [/\bjujutsukaisen\b/gi, 'jujutsu kaisen'],
+    [/\bmushokutensei\b/gi, 'mushoku tensei'],
+    [/\bonepunchman\b/gi, 'one punch man'],
+    [/\bchainsawman\b/gi, 'chainsaw man'],
+    [/\b(\w{3,})no\b/gi, '$1 no']
+  ]
+
+  for (const [pattern, replacement] of particlePairs) {
+    q = q.replace(pattern, replacement)
+  }
+
+  return q.replace(/\s+/g, ' ').trim()
+}
+
 // Maps AniList Anime item to the schema expected by CineLog Tracker
 export const mapAnilistItemToAppMedia = (media, customType) => {
   if (!media) return null
@@ -63,13 +92,26 @@ export const mapAnilistItemToAppMedia = (media, customType) => {
   const type = customType || (isMovie ? 'movie' : 'tv')
   const airedCount = media.episodes || (media.nextAiringEpisode ? media.nextAiringEpisode.episode - 1 : null)
 
+  const englishTitle = media.title?.english || ''
+  const romajiTitle = media.title?.romaji || ''
+  const nativeTitle = media.title?.native || ''
+  const userPreferredTitle = media.title?.userPreferred || ''
+  const primaryTitle = englishTitle || romajiTitle || userPreferredTitle
+
   return {
     id: `anilist_${media.id}`,
     tmdb_id: `anilist_${media.id}`,
-    title: media.title.english || media.title.romaji || media.title.userPreferred,
+    anilist_id: media.id ? media.id.toString() : null,
+    mal_id: media.idMal ? media.idMal.toString() : null,
+    idMal: media.idMal || null,
+    title: primaryTitle,
+    title_english: englishTitle,
+    title_romaji: romajiTitle,
+    title_native: nativeTitle,
+    title_japanese: romajiTitle || nativeTitle,
     type: type,
-    poster_path: media.coverImage.extraLarge || media.coverImage.large || media.coverImage.medium,
-    backdrop_path: media.bannerImage || media.coverImage.extraLarge,
+    poster_path: media.coverImage?.extraLarge || media.coverImage?.large || media.coverImage?.medium,
+    backdrop_path: media.bannerImage || media.coverImage?.extraLarge,
     release_date: media.seasonYear ? `${media.seasonYear}-01-01` : '',
     release_year: media.seasonYear ? media.seasonYear.toString() : '',
     vote_average: media.averageScore ? (media.averageScore / 10).toFixed(1) : '0.0',
@@ -101,11 +143,27 @@ export const fetchAnilistBrowse = async ({ sort, status, search, page = 1, perPa
     }
   `
 
-  const variables = { sort, status, search, page, perPage }
-  const data = await fetchFromAnilist(query, variables)
+  const normalized = search ? normalizeAnimeSearchQuery(search) : undefined
+  let variables = { sort, status, search: normalized || search, page, perPage }
+  let data = await fetchFromAnilist(query, variables)
+  let items = data?.Page?.media || []
+
+  // If normalized search yielded 0 items and differs from raw search, retry with raw search
+  if (items.length === 0 && search && normalized && normalized !== search.trim()) {
+    try {
+      variables = { sort, status, search: search.trim(), page, perPage }
+      const fallbackData = await fetchFromAnilist(query, variables)
+      if (fallbackData?.Page?.media && fallbackData.Page.media.length > 0) {
+        data = fallbackData
+        items = fallbackData.Page.media
+      }
+    } catch {
+      // ignore fallback error
+    }
+  }
 
   return {
-    items: (data?.Page?.media || []).map(m => mapAnilistItemToAppMedia(m)),
+    items: items.map(m => mapAnilistItemToAppMedia(m)),
     pageInfo: data?.Page?.pageInfo || { total: 0, currentPage: 1, hasNextPage: false }
   }
 }
@@ -147,10 +205,10 @@ export const fetchAnilistDashboard = async () => {
 }
 
 // Fetch full details of an anime (mapped to TMDB-like structure)
-export const fetchAnilistAnimeDetails = async (id) => {
+export const fetchAnilistAnimeDetails = async (id, fallbackTitle) => {
   const query = `
-    query ($id: Int) {
-      Media (id: $id, type: ANIME) {
+    query ($id: Int, $idMal: Int, $search: String) {
+      Media (id: $id, idMal: $idMal, search: $search, type: ANIME) {
         id
         idMal
         siteUrl
@@ -263,9 +321,45 @@ export const fetchAnilistAnimeDetails = async (id) => {
     }
   `
 
-  const parsedId = parseInt(id.replace('anilist_', ''), 10)
-  const data = await fetchFromAnilist(query, { id: parsedId })
-  const media = data?.Media
+  const idStr = (id || '').toString()
+  const isMal = idStr.startsWith('mal_')
+  const cleanId = idStr.replace(/^(anilist_|mal_)/, '')
+  const parsedId = parseInt(cleanId, 10)
+  const hasValidNumericId = !isNaN(parsedId) && parsedId > 0
+
+  let media = null
+
+  // 1. Try fetching by ID (idMal or id)
+  if (hasValidNumericId) {
+    try {
+      const variables = isMal ? { idMal: parsedId } : { id: parsedId }
+      const data = await fetchFromAnilist(query, variables)
+      media = data?.Media
+    } catch (err) {
+      console.warn(`[AniList] Could not fetch by ${isMal ? 'idMal' : 'id'} (${parsedId}):`, err.message)
+    }
+  }
+
+  // 2. If not found by ID, fallback to search by title
+  const rawSearchParam = (fallbackTitle || (!hasValidNumericId && idStr ? idStr : '')).trim()
+  const searchParam = normalizeAnimeSearchQuery(rawSearchParam)
+  if (!media && searchParam) {
+    try {
+      const data = await fetchFromAnilist(query, { search: searchParam })
+      media = data?.Media
+    } catch (err) {
+      console.warn(`[AniList] Could not search by title "${searchParam}":`, err.message)
+    }
+  }
+  if (!media && rawSearchParam && rawSearchParam !== searchParam) {
+    try {
+      const data = await fetchFromAnilist(query, { search: rawSearchParam })
+      media = data?.Media
+    } catch {
+      // ignore fallback error
+    }
+  }
+
   if (!media) return null
 
   // Map characters to cast list
@@ -319,11 +413,21 @@ export const fetchAnilistAnimeDetails = async (id) => {
     .filter(edge => edge.node?.type === 'ANIME')
     .map(edge => mapAnilistItemToAppMedia(edge.node))
 
+  const englishTitle = media.title?.english || ''
+  const romajiTitle = media.title?.romaji || ''
+  const nativeTitle = media.title?.native || ''
+  const userPreferredTitle = media.title?.userPreferred || ''
+  const primaryTitle = englishTitle || romajiTitle || userPreferredTitle
+
   return {
-    id: `anilist_${media.id}`,
-    tmdb_id: `anilist_${media.id}`,
-    title: media.title.english || media.title.romaji || media.title.userPreferred,
-    name: media.title.english || media.title.romaji || media.title.userPreferred,
+    id: id?.toString().startsWith('mal_') ? id : `anilist_${media.id}`,
+    tmdb_id: id?.toString().startsWith('mal_') ? id : `anilist_${media.id}`,
+    title: primaryTitle,
+    name: primaryTitle,
+    title_english: englishTitle,
+    title_romaji: romajiTitle,
+    title_native: nativeTitle,
+    title_japanese: romajiTitle || nativeTitle,
     backdrop_path: media.bannerImage || media.coverImage?.extraLarge,
     poster_path: media.coverImage?.extraLarge || media.coverImage?.large,
     overview: media.description ? media.description.replace(/<[^>]*>/g, '') : 'No description available.',
@@ -353,6 +457,16 @@ export const fetchAnilistAnimeDetails = async (id) => {
     release_date: media.seasonYear ? `${media.seasonYear}-01-01` : null,
     recommendations: mappedRecommendations,
     similar: mappedSimilar,
-    streamingEpisodes: media.streamingEpisodes || []
+    streamingEpisodes: media.streamingEpisodes || [],
+    images: {
+      posters: [
+        media.coverImage?.extraLarge && { file_path: media.coverImage.extraLarge },
+        media.coverImage?.large && media.coverImage.large !== media.coverImage.extraLarge && { file_path: media.coverImage.large },
+        media.coverImage?.medium && !media.coverImage.large && { file_path: media.coverImage.medium }
+      ].filter(Boolean),
+      backdrops: [
+        media.bannerImage && { file_path: media.bannerImage }
+      ].filter(Boolean)
+    }
   }
 }

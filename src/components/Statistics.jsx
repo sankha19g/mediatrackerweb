@@ -665,7 +665,9 @@ export default function Statistics({ items = [] }) {
             {actorCounts.map((actor, idx) => (
               <div 
                 key={actor.id} 
-                onClick={() => navigate(`/explore_tmdb?type=person&id=${actor.id}&name=${encodeURIComponent(actor.name)}`)}
+                onClick={() => navigate(`/explore?type=person&id=${actor.id}&name=${encodeURIComponent(actor.name)}`, {
+                  state: { activeDetail: { type: 'person', id: actor.id, name: actor.name } }
+                })}
                 className="w-28 sm:w-32 flex-shrink-0 flex flex-col items-center text-center p-2 transition-all hover:-translate-y-1 group/actor relative cursor-pointer"
               >
                 {/* Rank Badge */}
@@ -773,7 +775,9 @@ export default function Statistics({ items = [] }) {
             {directorCounts.map((director, idx) => (
               <div 
                 key={director.id} 
-                onClick={() => navigate(`/explore_tmdb?type=person&id=${director.id}&name=${encodeURIComponent(director.name)}`)}
+                onClick={() => navigate(`/explore?type=person&id=${director.id}&name=${encodeURIComponent(director.name)}`, {
+                  state: { activeDetail: { type: 'person', id: director.id, name: director.name } }
+                })}
                 className="w-28 sm:w-32 flex-shrink-0 flex flex-col items-center text-center p-2 transition-all hover:-translate-y-1 group/director relative cursor-pointer"
               >
                 {/* Rank Badge */}

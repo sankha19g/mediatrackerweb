@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Menu, LogIn, LogOut, Settings as SettingsIcon, Film, Tv, Gamepad, Search, X, ListChecks, Bookmark, Grid3x3, ArrowLeft, Filter } from 'lucide-react'
+import { Menu, LogIn, LogOut, Settings as SettingsIcon, Film, Tv, Sparkles, Gamepad, Search, X, ListChecks, Bookmark, Grid3x3, ArrowLeft, Filter } from 'lucide-react'
 import { isFirebaseConfigured } from '../lib/firebase'
 import { useNavigate, useLocation } from 'react-router-dom'
 
@@ -51,8 +51,8 @@ export default function Navbar({
 
   const isAuthEnabled = isFirebaseConfigured()
 
-  const isExplorePage = location.pathname.startsWith('/explore_tmdb') || location.pathname.startsWith('/explore_anilist')
-  const isTMDBExplore = location.pathname.startsWith('/explore_tmdb')
+  const isExplorePage = location.pathname.startsWith('/explore')
+  const isTMDBExplore = location.pathname.startsWith('/explore')
   const isMediaPage = location.pathname.startsWith('/media/') || location.pathname.startsWith('/explore/')
   const isWatchlistPage = location.pathname === '/'
   const shouldShowDesktopSearch = isExplorePage || isMediaPage
@@ -61,7 +61,7 @@ export default function Navbar({
   const params = new URLSearchParams(location.search)
   const isPersonOrCompany = params.has('type')
   const isSearching = searchQuery.trim().length >= 3
-  const showSelectButton = (isTMDBExplore && (!isPersonOrCompany || isSearching)) || (isWatchlistPage && currentTab !== 'lists')
+  const showSelectButton = isWatchlistPage && currentTab !== 'lists'
 
   if (shouldShowMobileSearch && isMobileSearchOpen) {
     return (
@@ -86,11 +86,11 @@ export default function Navbar({
               onChange={(e) => {
                 const val = e.target.value
                 setSearchQuery(val)
-                if (val.trim().length >= 3 && location.pathname !== '/explore_tmdb' && location.pathname !== '/explore_anilist' && location.pathname !== '/') {
-                  navigate('/explore_tmdb')
+                if (val.trim().length >= 3 && !location.pathname.startsWith('/explore') && location.pathname !== '/') {
+                  navigate('/explore')
                 }
               }}
-              placeholder={location.pathname === '/explore_anilist' ? "Search anime..." : isWatchlistPage ? "Search watchlist..." : "Search all Movies, TV Shows, People..."}
+              placeholder={isWatchlistPage ? "Search watchlist..." : "Search all movies, tv, anime, people..."}
               className="w-full bg-slate-900/80 border border-slate-800 focus:border-violet-500 focus:outline-none rounded-xl pl-9 pr-8 py-2 text-white text-sm placeholder-slate-500 transition-all"
             />
             {searchQuery && (
@@ -140,6 +140,7 @@ export default function Navbar({
             {[
               { id: 'movie', label: 'Movies', icon: Film },
               { id: 'tv', label: 'TV Shows', icon: Tv },
+              { id: 'anime', label: 'Anime', icon: Sparkles },
               { id: 'game', label: 'Games', icon: Gamepad },
               { id: 'lists', label: 'Saved Lists', icon: Bookmark }
             ].map((tab) => {
@@ -178,11 +179,11 @@ export default function Navbar({
                     onChange={(e) => {
                       const val = e.target.value
                       setSearchQuery(val)
-                      if (val.trim().length >= 3 && location.pathname !== '/explore_tmdb' && location.pathname !== '/explore_anilist') {
-                        navigate('/explore_tmdb')
+                      if (val.trim().length >= 3 && !location.pathname.startsWith('/explore')) {
+                        navigate('/explore')
                       }
                     }}
-                    placeholder={location.pathname === '/explore_anilist' ? "Search anime..." : "Search all Movies, TV Shows, People..."}
+                    placeholder="Search all movies, tv, anime, people..."
                     className="w-full bg-slate-900/80 border border-slate-800 focus:border-violet-500 focus:outline-none rounded-xl pl-9 pr-8 py-2 text-white text-sm placeholder-slate-500 transition-all shadow-inner"
                   />
                   <button
@@ -282,10 +283,11 @@ export default function Navbar({
 
       {/* Mobile top filter tabs (below main nav) */}
       {activeView === 'watchlist' && (
-        <div className="flex md:hidden items-center justify-around border-t border-slate-900 bg-black p-2">
+        <div className="flex md:hidden items-center justify-around border-t border-slate-900 bg-black p-2 overflow-x-auto scrollbar-none gap-1">
           {[
             { id: 'movie', label: 'Movies', icon: Film },
             { id: 'tv', label: 'TV Shows', icon: Tv },
+            { id: 'anime', label: 'Anime', icon: Sparkles },
             { id: 'game', label: 'Games', icon: Gamepad },
             { id: 'lists', label: 'Saved Lists', icon: Bookmark }
           ].map((tab) => {

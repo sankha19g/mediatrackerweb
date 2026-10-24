@@ -1470,7 +1470,8 @@ export default function CustomLists({ typeFilter, user, watchlistItems, onItemCl
 
   // Filter items in active list by search query and media type
   const filteredListItems = rawListItems.filter(item => {
-    const matchesSearch = item.title.toLowerCase().includes(listSearchQuery.toLowerCase())
+    const itemTitle = typeof item.title === 'string' ? item.title : (item.title?.english || item.title?.romaji || item.title?.userPreferred || item.name || '')
+    const matchesSearch = itemTitle.toLowerCase().includes(listSearchQuery.toLowerCase())
     const matchesType = listMediaTypeFilter === 'all' || item.type === listMediaTypeFilter
     return matchesSearch && matchesType
   })
@@ -1671,7 +1672,7 @@ export default function CustomLists({ typeFilter, user, watchlistItems, onItemCl
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4">
               <div className="flex items-center gap-5">
                 {activeList.type === 'actor' && activeList.thumbnail_url && (
-                  <div className="w-32 sm:w-40 aspect-[2/3] rounded-xl overflow-hidden border border-slate-800 shadow-[0_0_25px_rgba(0,0,0,0.95)] flex-shrink-0">
+                  <div className="w-32 sm:w-40 aspect-[2/3] rounded-none overflow-hidden border border-slate-800 shadow-[0_0_25px_rgba(0,0,0,0.95)] flex-shrink-0">
                     <img 
                       src={activeList.thumbnail_url} 
                       alt={activeList.name} 
@@ -1868,7 +1869,7 @@ export default function CustomLists({ typeFilter, user, watchlistItems, onItemCl
                             )
                           }
                         }}
-                        className={`group relative bg-slate-900/30 border rounded-xl overflow-hidden shadow-lg transition-all duration-300 ${
+                        className={`group relative bg-slate-900/30 border rounded-none overflow-hidden shadow-lg transition-all duration-300 ${
                           isDeleteMode 
                             ? isDeletingSelected
                               ? 'border-rose-500 ring-2 ring-rose-500/20'
@@ -2394,7 +2395,7 @@ export default function CustomLists({ typeFilter, user, watchlistItems, onItemCl
                           setWatchOrderItems(updated)
                           setDraggedIndex(null)
                         }}
-                        className={`group relative bg-slate-950 border rounded-xl overflow-hidden shadow-lg transition-all duration-200 flex flex-col ${
+                        className={`group relative bg-slate-950 border rounded-none overflow-hidden shadow-lg transition-all duration-200 flex flex-col ${
                           draggedIndex === index
                             ? 'opacity-40 border-dashed border-violet-500 scale-95'
                             : 'border-slate-800 hover:border-slate-700'
@@ -2671,7 +2672,7 @@ export default function CustomLists({ typeFilter, user, watchlistItems, onItemCl
                           <div
                             key={`poster_${idx}`}
                             onClick={() => handleSelectImage(img.src)}
-                            className="group/picker relative rounded-xl overflow-hidden border border-slate-800 hover:border-violet-500 bg-slate-950/60 aspect-[2/3] cursor-pointer transition-all duration-300 shadow-md hover:scale-[1.02]"
+                            className="group/picker relative rounded-none overflow-hidden border border-slate-800 hover:border-violet-500 bg-slate-950/60 aspect-[2/3] cursor-pointer transition-all duration-300 shadow-md hover:scale-[1.02]"
                           >
                             <img
                               src={img.src}
@@ -2825,7 +2826,7 @@ export default function CustomLists({ typeFilter, user, watchlistItems, onItemCl
                             return next
                           })
                         }}
-                        className={`group/item relative bg-slate-950/40 border rounded-xl overflow-hidden shadow-md transition-all duration-300 flex flex-col h-full cursor-pointer select-none ${
+                        className={`group/item relative bg-slate-950/40 border rounded-none overflow-hidden shadow-md transition-all duration-300 flex flex-col h-full cursor-pointer select-none ${
                           isAlreadyInList
                             ? 'opacity-40 border-slate-900 cursor-not-allowed'
                             : isSelected

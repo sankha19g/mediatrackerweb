@@ -3,6 +3,7 @@ import { FileUp, FileDown, ArrowLeft, RefreshCw, CheckCircle, AlertTriangle, Inf
 import { fetchTMDB, isTMDBConfigured } from '../lib/tmdb'
 import { isFirebaseConfigured, batchAddFirebaseItems } from '../lib/firebase'
 import { useNavigate } from 'react-router-dom'
+import MalSyncModal from './MalSyncModal'
 
 export default function ImportExport({ items, onAddImportedItems, user }) {
   const [file, setFile] = useState(null)
@@ -16,6 +17,7 @@ export default function ImportExport({ items, onAddImportedItems, user }) {
   const [progressText, setProgressText] = useState('')
   const [summary, setSummary] = useState({ total: 0, matched: 0, manual: 0 })
   const [errorMessage, setErrorMessage] = useState('')
+  const [isMalSyncOpen, setIsMalSyncOpen] = useState(false)
   
   const navigate = useNavigate()
   const isCloud = isFirebaseConfigured() && user
@@ -272,7 +274,7 @@ export default function ImportExport({ items, onAddImportedItems, user }) {
   }
 
   return (
-    <div className="py-6 px-4 max-w-4xl mx-auto animate-fade-in">
+    <div className="py-6 px-4 max-w-6xl mx-auto animate-fade-in">
       
       {/* Header */}
       <div className="mb-8 border-b border-slate-900 pb-5">
@@ -288,12 +290,12 @@ export default function ImportExport({ items, onAddImportedItems, user }) {
           Import / Export Data
         </h1>
         <p className="text-xs text-slate-400 mt-1">
-          Seamlessly migrate your data. Import movie logs from Letterboxd exports or export your CineLog tracker list.
+          Seamlessly migrate your data. Import movie logs from Letterboxd exports, sync your anime library from MyAnimeList, or export your CineLog tracker backup.
         </p>
       </div>
 
       {status === 'idle' || status === 'error' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           
           {/* ===================== LETTERBOXD IMPORT PANEL ===================== */}
           <div className="bg-slate-900/30 border border-slate-800 hover:border-slate-700/50 rounded-2xl p-6 shadow-xl flex flex-col justify-between transition-colors">
@@ -408,6 +410,41 @@ export default function ImportExport({ items, onAddImportedItems, user }) {
             </button>
           </div>
 
+          {/* ===================== MYANIMELIST SYNC PANEL ===================== */}
+          <div className="bg-slate-900/30 border border-slate-800 hover:border-[#2e51a2]/60 rounded-2xl p-6 shadow-xl flex flex-col justify-between transition-colors">
+            <div>
+              <div className="flex items-center gap-2 text-[#6894ea] mb-4">
+                <div className="w-6 h-6 rounded-md bg-[#2e51a2] text-white font-black text-[10px] flex items-center justify-center">
+                  MAL
+                </div>
+                <h3 className="font-bold text-lg text-white">MyAnimeList Sync</h3>
+              </div>
+
+              <p className="text-xs text-slate-400 mb-6 leading-relaxed">
+                Sync your public MyAnimeList profile directly via your username, or upload your official MAL XML export file with watched episodes, user scores, and statuses.
+              </p>
+
+              <div className="p-4 bg-slate-950/20 border border-slate-800 rounded-xl space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Supported Lists</span>
+                  <span className="text-emerald-400 font-semibold text-[11px]">Watching, Completed, On-Hold, Dropped, Plan to watch</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Artwork & Covers</span>
+                  <span className="text-violet-400 font-semibold text-[11px]">HD Posters & Banners</span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={() => setIsMalSyncOpen(true)}
+              className="mt-8 w-full inline-flex items-center justify-center gap-2 bg-[#2e51a2] hover:bg-[#254284] text-white font-bold py-3 px-4 rounded-xl text-sm transition-all cursor-pointer shadow-lg shadow-[#2e51a2]/20"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Sync MyAnimeList Profile
+            </button>
+          </div>
+
           {/* ===================== EXPORT PANEL ===================== */}
           <div className="bg-slate-900/30 border border-slate-800 hover:border-slate-700/50 rounded-2xl p-6 shadow-xl flex flex-col justify-between transition-colors">
             <div>
@@ -509,6 +546,14 @@ export default function ImportExport({ items, onAddImportedItems, user }) {
           ) : null}
         </div>
       )}
+
+      {/* MAL Sync Modal */}
+      <MalSyncModal
+        isOpen={isMalSyncOpen}
+        onClose={() => setIsMalSyncOpen(false)}
+        onAddItems={onAddImportedItems}
+        items={items}
+      />
     </div>
   )
 }

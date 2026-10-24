@@ -242,9 +242,17 @@ export default function GameExplore({ watchedItems, onAddItem, onRemoveItem }) {
           </div>
 
           {loading ? (
-            <div className="flex flex-col items-center justify-center py-24 text-slate-400">
-              <span className="w-10 h-10 border-2 border-violet-500/20 border-t-violet-500 rounded-full animate-spin mb-3" />
-              <span>Loading games database...</span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-6 animate-pulse">
+              {[...Array(12)].map((_, i) => (
+                <div
+                  key={i}
+                  className="bg-slate-900/40 border border-slate-800/40 rounded-none overflow-hidden p-2 space-y-2 flex flex-col"
+                >
+                  <div className="aspect-[2/3] w-full rounded-none bg-slate-800/50" />
+                  <div className="h-3 w-4/5 rounded bg-slate-800/60" />
+                  <div className="h-2.5 w-1/2 rounded bg-slate-850/50" />
+                </div>
+              ))}
             </div>
           ) : (
             <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-6">
@@ -255,7 +263,7 @@ export default function GameExplore({ watchedItems, onAddItem, onRemoveItem }) {
                 return (
                   <div 
                     key={game.id}
-                    className="group relative bg-slate-900/40 border border-slate-800 hover:border-slate-700/60 rounded-xl overflow-hidden shadow-lg transition-all duration-300 flex flex-col h-full"
+                    className="group relative bg-slate-900/40 border border-slate-800 hover:border-slate-700/60 rounded-none overflow-hidden shadow-lg transition-all duration-300 flex flex-col h-full"
                   >
                     <div className="aspect-[2/3] w-full relative overflow-hidden bg-slate-950">
                       <img

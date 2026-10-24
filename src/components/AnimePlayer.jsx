@@ -1,15 +1,19 @@
-import React, { useEffect, useState, useRef } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import React, { useEffect, useState, useRef, useMemo } from 'react'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { ArrowLeft, Play, Check, Search, Film, X, ChevronLeft, ChevronRight, Bookmark, SlidersHorizontal, Grid3x3, List, Star, Tv, Layers } from 'lucide-react'
 import { fetchAnilistAnimeDetails } from '../lib/anilist'
 import { findKitsuAnime, fetchKitsuEpisodesRange } from '../lib/kitsu'
+import { fetchTMDB } from '../lib/tmdb'
+import { getTitleString } from '../lib/mediaUtils'
 
 export default function AnimePlayer({ items, onUpdateItem }) {
   const { id, epNum } = useParams()
   const navigate = useNavigate()
+  const location = useLocation()
 
-  const [details, setDetails] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const initialDetails = location.state?.details || null
+  const [details, setDetails] = useState(initialDetails)
+  const [loading, setLoading] = useState(!initialDetails)
   const [error, setError] = useState(null)
 
   // Player configurations (persisted in localStorage)
@@ -56,20 +60,136 @@ export default function AnimePlayer({ items, onUpdateItem }) {
     localStorage.setItem('player_auto_skip', autoSkip)
   }, [autoSkip])
 
-  // Extract numeric AniList ID
-  const numericId = id ? id.replace('anilist_', '') : ''
+  const sourceAnimeId = location.state?.sourceAnimeId
+  const lookupId = id
 
   // Watchlist item lookup
-  const lookupId = id
-  let item = items.find(i => i.id === lookupId || (i.tmdb_id === lookupId && i.status !== 'list_only'))
+  const matchedItem = useMemo(() => {
+    if (location.state?.item) return location.state.item
+    if (!items || items.length === 0) return null
+
+    let found = items.find(i => 
+      i.id === lookupId || 
+      (sourceAnimeId && i.id === sourceAnimeId) ||
+      (i.tmdb_id && (i.tmdb_id.toString() === lookupId?.toString() || (sourceAnimeId && i.tmdb_id.toString() === sourceAnimeId?.toString())) && i.status !== 'list_only') ||
+      (lookupId?.toString().startsWith('mal_') && (i.mal_id?.toString() === lookupId.toString().replace('mal_', '') || i.tmdb_id?.toString() === lookupId.toString())) ||
+      (lookupId?.toString().startsWith('anilist_') && (i.id?.toString() === lookupId.toString() || i.tmdb_id?.toString() === lookupId.toString()))
+    )
+    if (found) return found
+
+    if (details) {
+      if (details.idMal) {
+        found = items.find(i => 
+          i.mal_id?.toString() === details.idMal.toString() ||
+          i.id === `mal_${details.idMal}` ||
+          i.tmdb_id === `mal_${details.idMal}` ||
+          (i.id && i.id.toString() === details.idMal.toString())
+        )
+        if (found) return found
+      }
+      if (details.anilistId) {
+        found = items.find(i => 
+          i.id === `anilist_${details.anilistId}` ||
+          i.tmdb_id === `anilist_${details.anilistId}`
+        )
+        if (found) return found
+      }
+      const title = getTitleString(details.title || details.name).toLowerCase().trim()
+      if (title) {
+        found = items.find(i => getTitleString(i.title || i.name).toLowerCase().trim() === title)
+        if (found) return found
+      }
+    }
+    return null
+  }, [items, lookupId, sourceAnimeId, location.state?.item, details])
+
+  let item = matchedItem
+
+  // Extract numeric AniList ID for MegaPlay streaming
+  const numericId = details?.anilistId || 
+    (details?.id && details.id.toString().startsWith('anilist_') ? details.id.toString().replace('anilist_', '') : null) ||
+    (id?.toString().startsWith('anilist_') ? id.toString().replace('anilist_', '') : (id ? id.replace(/^(anilist_|mal_)/, '') : ''))
+
+  // Navigation helpers that maintain location state
+  const handleNavigateEpisode = (targetEp) => {
+    navigate(`/anime-player/${id}/${targetEp}`, {
+      state: {
+        details,
+        item,
+        sourceAnimeId: location.state?.sourceAnimeId || lookupId
+      }
+    })
+  }
+
+  const handleGoBack = () => {
+    const returnId = location.state?.sourceAnimeId || id
+    if (window.history.length > 1) {
+      navigate(-1)
+    } else {
+      navigate(`/media/${returnId}`)
+    }
+  }
 
   // Load details
   useEffect(() => {
+    // If details is already loaded and matches current id, skip fetching
+    if (details) {
+      const detailsAnilistId = details.anilistId || (details.id && details.id.toString().startsWith('anilist_') ? details.id.toString().replace('anilist_', '') : null)
+      const detailsMalId = details.idMal
+      const sourceId = location.state?.sourceAnimeId
+      const matches = 
+        id === `anilist_${detailsAnilistId}` ||
+        id === detailsAnilistId?.toString() ||
+        id === `mal_${detailsMalId}` ||
+        id === detailsMalId?.toString() ||
+        (sourceId && id === sourceId)
+
+      if (matches) {
+        setLoading(false)
+        return
+      }
+    }
+
     const loadDetails = async () => {
       setLoading(true)
       setError(null)
       try {
-        const data = await fetchAnilistAnimeDetails(id)
+        let titleToQuery = item ? getTitleString(item.title || item.name) : ''
+        let queryId = id
+
+        // If titleToQuery is still empty, search items by id or sourceAnimeId
+        if (!titleToQuery && items && items.length > 0) {
+          const found = items.find(i => 
+            i.id === id || 
+            (location.state?.sourceAnimeId && i.id === location.state.sourceAnimeId) ||
+            i.tmdb_id?.toString() === id?.toString() ||
+            (id?.toString().startsWith('mal_') && i.mal_id?.toString() === id.toString().replace('mal_', '')) ||
+            (id?.toString().startsWith('anilist_') && (i.id?.toString() === id.toString() || i.tmdb_id?.toString() === id.toString()))
+          )
+          if (found) {
+            titleToQuery = getTitleString(found.title || found.name)
+            if (found.mal_id) {
+              queryId = `mal_${found.mal_id}`
+            } else if (found.tmdb_id && (found.tmdb_id.toString().startsWith('mal_') || found.tmdb_id.toString().startsWith('anilist_'))) {
+              queryId = found.tmdb_id.toString()
+            }
+          }
+        }
+
+        // If numeric only and no title, check if it's a TMDB ID
+        const isNumericOnly = !isNaN(Number(queryId)) && !queryId?.toString().startsWith('anilist_') && !queryId?.toString().startsWith('mal_')
+        if (isNumericOnly && !titleToQuery) {
+          try {
+            const tmdbInfo = await fetchTMDB(`/tv/${queryId}`).catch(() => fetchTMDB(`/movie/${queryId}`).catch(() => null))
+            if (tmdbInfo) {
+              titleToQuery = tmdbInfo.name || tmdbInfo.original_name || tmdbInfo.title || tmdbInfo.original_title || ''
+            }
+          } catch (e) {
+            console.warn('Could not fetch TMDB title for anime:', e)
+          }
+        }
+
+        const data = await fetchAnilistAnimeDetails(isNumericOnly ? null : queryId, titleToQuery)
         if (data) {
           setDetails(data)
         } else {
@@ -170,7 +290,7 @@ export default function AnimePlayer({ items, onUpdateItem }) {
         if (autoNext && currentEp < maxEpisodes) {
           // Play next episode automatically after 3 seconds
           setTimeout(() => {
-            navigate(`/anime-player/${id}/${currentEp + 1}`)
+            handleNavigateEpisode(currentEp + 1)
           }, 3000)
         }
       }
@@ -197,7 +317,7 @@ export default function AnimePlayer({ items, onUpdateItem }) {
           <p className="text-sm text-slate-400">{error || 'Anime not found'}</p>
         </div>
         <button
-          onClick={() => navigate(-1)}
+          onClick={handleGoBack}
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-white text-xs font-bold transition-all cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" /> Go Back
@@ -275,7 +395,7 @@ export default function AnimePlayer({ items, onUpdateItem }) {
       <div className="w-full bg-[#0a080e]/95 border-b border-slate-900/80 sticky top-0 z-30 backdrop-blur-md px-4 py-3.5 flex items-center justify-between">
         <div className="flex items-center gap-4">
           <button
-            onClick={() => navigate(`/media/${id}`)}
+            onClick={handleGoBack}
             className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
@@ -388,14 +508,14 @@ export default function AnimePlayer({ items, onUpdateItem }) {
             <div className="flex items-center gap-2">
               <button
                 disabled={currentEpInt <= 1}
-                onClick={() => navigate(`/anime-player/${id}/${currentEpInt - 1}`)}
+                onClick={() => handleNavigateEpisode(currentEpInt - 1)}
                 className="px-3.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 disabled:hover:bg-slate-900 text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
               >
                 ‹ Prev
               </button>
               <button
                 disabled={currentEpInt >= maxEpisodes}
-                onClick={() => navigate(`/anime-player/${id}/${currentEpInt + 1}`)}
+                onClick={() => handleNavigateEpisode(currentEpInt + 1)}
                 className="px-3.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 disabled:hover:bg-slate-900 text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
               >
                 Next ›
@@ -470,7 +590,7 @@ export default function AnimePlayer({ items, onUpdateItem }) {
 
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => navigate(`/anime-player/${id}/${currentEpInt + 1}`)}
+                  onClick={() => handleNavigateEpisode(currentEpInt + 1)}
                   className="px-4 py-2 rounded-xl bg-violet-650 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer transition-all"
                 >
                   Play Next
@@ -577,7 +697,7 @@ export default function AnimePlayer({ items, onUpdateItem }) {
                   return (
                     <button
                       key={ep.num}
-                      onClick={() => navigate(`/anime-player/${id}/${ep.num}`)}
+                      onClick={() => handleNavigateEpisode(ep.num)}
                       className={`w-full aspect-square rounded-lg flex items-center justify-center font-extrabold text-sm border transition-all cursor-pointer ${isActive
                           ? 'border-emerald-500 bg-emerald-500/10 text-emerald-400 shadow-md shadow-emerald-500/10'
                           : 'border-slate-850 bg-[#100d16]/40 text-slate-400 hover:border-slate-700 hover:text-white'
@@ -595,7 +715,7 @@ export default function AnimePlayer({ items, onUpdateItem }) {
                   return (
                     <div
                       key={ep.num}
-                      onClick={() => navigate(`/anime-player/${id}/${ep.num}`)}
+                      onClick={() => handleNavigateEpisode(ep.num)}
                       className={`flex items-center gap-2.5 p-2 rounded-xl border transition-all cursor-pointer select-none group/ep ${isActive
                           ? 'border-emerald-500 bg-emerald-500/10 text-emerald-400 shadow-sm shadow-emerald-500/5'
                           : 'border-slate-850 bg-[#100d16]/30 text-slate-350 hover:border-slate-800 hover:bg-[#100d16]/60'

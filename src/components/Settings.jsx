@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Shield, Play, UploadCloud, User, LogOut } from 'lucide-react'
+import { Shield, Play, UploadCloud, User, LogOut, RefreshCw, Check } from 'lucide-react'
 import Auth from './Auth'
 import Sources from './Sources'
 import ImportExport from './ImportExport'
@@ -25,10 +25,24 @@ export default function Settings({
   items,
   onAddImportedItems
 }) {
-  const [activeTab, setActiveTab] = useState('account') // 'account', 'sources', 'import_export'
+  const [activeTab, setActiveTab] = useState('account') // 'account', 'account_sync', 'sources', 'import_export'
+  const [malUsername, setMalUsername] = useState(() => localStorage.getItem('cinelog_mal_username') || '')
+  const [malSaved, setMalSaved] = useState(false)
+
+  const handleSaveMal = (e) => {
+    e?.preventDefault()
+    let clean = (malUsername || '').trim()
+    clean = clean.replace(/^https?:\/\/(www\.)?myanimelist\.net\/(profile|animelist)\//i, '')
+    clean = clean.replace(/[/?#].*$/, '').replace(/^@/, '').trim()
+    localStorage.setItem('cinelog_mal_username', clean)
+    setMalUsername(clean)
+    setMalSaved(true)
+    setTimeout(() => setMalSaved(false), 2500)
+  }
 
   const tabs = [
     { id: 'account', label: 'Account Protection', icon: Shield },
+    { id: 'account_sync', label: 'Account Sync', icon: RefreshCw },
     { id: 'sources', label: 'Choose Sources', icon: Play },
     { id: 'import_export', label: 'Import / Export', icon: UploadCloud }
   ]
@@ -110,6 +124,77 @@ export default function Settings({
                   onAuthSuccess={onAuthSuccess}
                 />
               )}
+            </div>
+          )}
+
+          {activeTab === 'account_sync' && (
+            <div className="space-y-6">
+              <div className="max-w-xl mx-auto p-6 sm:p-8 rounded-2xl border border-slate-800 bg-slate-900/40 backdrop-blur-xl shadow-2xl relative overflow-hidden">
+                <div className="absolute top-0 right-1/4 w-48 h-48 bg-[#2e51a2]/15 rounded-full blur-3xl -z-10" />
+
+                <div className="flex items-center gap-3.5 mb-6">
+                  <div className="w-11 h-11 rounded-xl bg-[#2e51a2] flex items-center justify-center font-bold text-white shadow-lg shadow-[#2e51a2]/30 flex-shrink-0">
+                    <span className="text-sm font-black tracking-tight">MAL</span>
+                  </div>
+                  <div>
+                    <h2 className="text-xl font-extrabold text-white tracking-tight">
+                      MyAnimeList Sync
+                    </h2>
+                    <p className="text-slate-400 text-xs mt-0.5">
+                      Connect your MyAnimeList profile for automatic background synchronization.
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSaveMal} className="space-y-5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-300 mb-2 uppercase tracking-wider">
+                      MyAnimeList Username
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        placeholder="e.g. your_mal_username"
+                        value={malUsername}
+                        onChange={(e) => setMalUsername(e.target.value)}
+                        className="w-full bg-[#0a0f1d] border border-slate-800 focus:border-[#2e51a2] focus:ring-1 focus:ring-[#2e51a2] focus:outline-none rounded-xl py-3 px-4 text-sm text-white placeholder-slate-500 transition-colors"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
+                      Make sure your list is set to <strong>Public</strong> in your MyAnimeList profile privacy settings. No password required.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2">
+                    <button
+                      type="submit"
+                      className="bg-[#2e51a2] hover:bg-[#254284] text-white font-bold py-2.5 px-6 rounded-xl text-xs transition-all shadow-lg shadow-[#2e51a2]/25 cursor-pointer flex items-center gap-2"
+                    >
+                      {malSaved ? (
+                        <>
+                          <Check className="w-4 h-4 text-emerald-300" />
+                          <span>Saved Successfully!</span>
+                        </>
+                      ) : (
+                        <span>Save MAL Username</span>
+                      )}
+                    </button>
+                    {malUsername && (
+                      <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                        Connected
+                      </span>
+                    )}
+                  </div>
+                </form>
+
+                <div className="mt-8 pt-5 border-t border-slate-800/80 space-y-2 text-xs text-slate-400">
+                  <h4 className="font-bold text-slate-200 text-xs">How background sync works:</h4>
+                  <p className="text-[11px] leading-relaxed text-slate-400">
+                    Once saved, CineLog will automatically and quietly inspect your <strong>Currently Watching</strong> list and your <strong>last 10 updated anime</strong> in the background whenever you open the site or navigate to the Anime tab. No popups or manual clicking needed.
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 

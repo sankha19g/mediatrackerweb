@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Routes, Route, useNavigate, useLocation, useParams } from 'react-router-dom'
+import { Routes, Route, useNavigate, useLocation, useParams, Navigate } from 'react-router-dom'
 import { 
   isFirebaseConfigured, 
   onFirebaseAuthStateChanged, 
@@ -40,11 +40,14 @@ import ImportExport from './components/ImportExport'
 import Sources from './components/Sources'
 import SavedSites from './components/SavedSites'
 import Statistics from './components/Statistics'
+import PageSkeleton from './components/PageSkeleton'
 import { PlusCircle, ShieldAlert, CheckCircle, Database } from 'lucide-react'
+import { fastMalSync } from './lib/myanimelist'
 
 export const getMediaItemKey = (item) => {
   if (!item) return ''
-  const type = item.type || 'movie'
+  const isAnime = item.type === 'anime' || item.tmdb_id?.toString().startsWith('mal_') || item.tmdb_id?.toString().startsWith('anilist_') || item.id?.toString().startsWith('mal_') || item.id?.toString().startsWith('anilist_')
+  const type = isAnime ? 'anime' : (item.type || 'movie')
   if (type === 'tv' && item.season_number) {
     return `tv_${item.tmdb_id || item.id}_s${item.season_number}`
   }
@@ -215,23 +218,46 @@ export const consolidateMediaItems = (rawItems, allLists = []) => {
 
 function MediaDetailsWrapper(props) {
   const { id } = useParams()
-  const item = props.items.find(i => i.id === id)
-  const isAnime = item?.tmdb_id?.toString().startsWith('anilist_')
+  const item = props.items.find(i => 
+    i.id === id || 
+    (i.tmdb_id && i.tmdb_id.toString() === id?.toString()) ||
+    (id?.startsWith('mal_') && (i.mal_id?.toString() === id.replace('mal_', '') || i.tmdb_id?.toString() === id))
+  )
+  const isAnime = item?.type === 'anime' || item?.tmdb_id?.toString().startsWith('anilist_') || item?.id?.toString().startsWith('anilist_') || item?.tmdb_id?.toString().startsWith('mal_') || item?.id?.toString().startsWith('mal_') || id?.toString().startsWith('anilist_') || id?.toString().startsWith('mal_')
   
   if (isAnime) {
-    return <AnimeDetails {...props} />
+    return <AnimeDetails key={`anime_${id}`} {...props} />
   }
-  return <MovieTvDetails {...props} />
+  return <MovieTvDetails key={`media_${id}`} {...props} />
 }
 
 function ExploreDetailsWrapper(props) {
-  const { tmdb_id } = useParams()
-  const isAnime = tmdb_id?.toString().startsWith('anilist_')
+  const { tmdb_id, type } = useParams()
+  
+  // Check if item matches any anime in user's watchlist
+  const existingAnime = props.items?.find(i => 
+    i.type === 'anime' && (
+      i.id === tmdb_id ||
+      i.tmdb_id?.toString() === tmdb_id?.toString() ||
+      (i.mal_id && tmdb_id?.toString() === i.mal_id.toString()) ||
+      (tmdb_id?.toString().startsWith('mal_') && i.mal_id?.toString() === tmdb_id.replace('mal_', ''))
+    )
+  )
+
+  const isAnime = type === 'anime' || 
+    Boolean(existingAnime) ||
+    tmdb_id?.toString().startsWith('anilist_') || 
+    tmdb_id?.toString().startsWith('mal_')
   
   if (isAnime) {
-    return <AnimeDetails {...props} />
+    return <AnimeDetails key={`anime_explore_${tmdb_id}`} {...props} />
   }
-  return <MovieTvDetails {...props} />
+  return <MovieTvDetails key={`media_explore_${type || 'item'}_${tmdb_id}`} {...props} />
+}
+
+function RedirectToExplore() {
+  const location = useLocation()
+  return <Navigate to={`/explore${location.search}`} state={location.state} replace />
 }
 
 export default function App() {
@@ -288,15 +314,50 @@ export default function App() {
   }, [currentTab])
 
   useEffect(() => {
-    const isExplorePage = location.pathname.startsWith('/explore_tmdb') || location.pathname.startsWith('/explore_anilist')
-    const isMediaPage = location.pathname.startsWith('/media/') || location.pathname.startsWith('/explore/')
+    const isExplorePage = location.pathname.startsWith('/explore')
+    const isMediaPage = location.pathname.startsWith('/media/')
     const isWatchlistPage = location.pathname === '/'
+    if (!isWatchlistPage) {
+      setGlobalSelectMode(false)
+    }
     if (!isExplorePage && !isMediaPage && !isWatchlistPage) {
       setGlobalSearchQuery('')
-      setGlobalSelectMode(false)
       setGlobalFilterOpen(false)
     }
   }, [location.pathname])
+
+  // Background Auto-Sync for MyAnimeList (Fast Refresh / Smart Delta) on website open
+  useEffect(() => {
+    if (loading) return
+    const malUser = localStorage.getItem('cinelog_mal_username')
+    if (!malUser) return
+
+    // Cooldown of 5 minutes between auto-syncs across session
+    const lastSync = sessionStorage.getItem('cinelog_last_mal_auto_sync')
+    const now = Date.now()
+    if (lastSync && now - Number(lastSync) < 5 * 60 * 1000) {
+      return
+    }
+
+    let isMounted = true
+    const runAutoSync = async () => {
+      try {
+        sessionStorage.setItem('cinelog_last_mal_auto_sync', now.toString())
+        const changedItems = await fastMalSync(malUser, items)
+        if (isMounted && changedItems && changedItems.length > 0) {
+          await handleAddItems(changedItems, { silent: true })
+        }
+      } catch (err) {
+        console.warn('[Auto-Sync] Background MAL sync error:', err)
+      }
+    }
+
+    const timer = setTimeout(runAutoSync, 1500)
+    return () => {
+      isMounted = false
+      clearTimeout(timer)
+    }
+  }, [loading])
 
   // Local Storage loaders
   const loadLocalItems = () => {
@@ -801,16 +862,40 @@ export default function App() {
     }
   }
 
-  const handleAddItems = async (newItemsList) => {
+  const handleAddItems = async (newItemsList, options = {}) => {
     const isCloud = isFirebaseConfigured() && user
     const dateNow = new Date().toISOString()
+    const isSilent = typeof options === 'boolean' ? options : (options?.silent || false)
     
     const itemsToInsert = []
     const updatedExistingItems = []
 
     for (const newItem of newItemsList) {
       const targetKey = getMediaItemKey(newItem)
-      const existing = items.find(i => getMediaItemKey(i) === targetKey)
+      const isAnime = newItem.type === 'anime' ||
+        newItem.tmdb_id?.toString().startsWith('mal_') ||
+        newItem.tmdb_id?.toString().startsWith('anilist_') ||
+        newItem.id?.toString().startsWith('mal_') ||
+        newItem.id?.toString().startsWith('anilist_') ||
+        newItem.original_language === 'ja'
+
+      const existing = items.find(i => {
+        if (getMediaItemKey(i) === targetKey) return true
+        if (isAnime) {
+          const nMal = newItem.mal_id || (newItem.id?.toString().startsWith('mal_') ? newItem.id.replace('mal_', '') : null) || (newItem.tmdb_id?.toString().startsWith('mal_') ? newItem.tmdb_id.replace('mal_', '') : null)
+          const iMal = i.mal_id || (i.id?.toString().startsWith('mal_') ? i.id.replace('mal_', '') : null) || (i.tmdb_id?.toString().startsWith('mal_') ? i.tmdb_id.replace('mal_', '') : null)
+          if (nMal && iMal && nMal.toString() === iMal.toString()) return true
+
+          const nAni = (newItem.id?.toString().startsWith('anilist_') ? newItem.id.replace('anilist_', '') : null) || (newItem.tmdb_id?.toString().startsWith('anilist_') ? newItem.tmdb_id.replace('anilist_', '') : null)
+          const iAni = (i.id?.toString().startsWith('anilist_') ? i.id.replace('anilist_', '') : null) || (i.tmdb_id?.toString().startsWith('anilist_') ? i.tmdb_id.replace('anilist_', '') : null)
+          if (nAni && iAni && nAni.toString() === iAni.toString()) return true
+
+          const nTitle = (newItem.title || newItem.name || '').toLowerCase().trim()
+          const iTitle = (i.title || i.name || '').toLowerCase().trim()
+          if (nTitle && iTitle && nTitle === iTitle) return true
+        }
+        return false
+      })
 
       if (existing) {
         const targetStatus = newItem.status || (existing.status !== 'list_only' ? existing.status : 'completed')
@@ -821,7 +906,7 @@ export default function App() {
         }
         delete updates.id
         delete updates.user_id
-        await handleUpdateItem(existing.id, updates)
+        await handleUpdateItem(existing.id, updates, { silent: true })
         updatedExistingItems.push({ ...existing, ...updates })
       } else {
         itemsToInsert.push({
@@ -838,10 +923,10 @@ export default function App() {
         try {
           createdItems = await batchAddFirebaseItems(user.uid, itemsToInsert)
           setItems(prev => [...createdItems, ...prev])
-          showSyncBanner('success', `Logged ${newItemsList.length} items to cloud database.`)
+          if (!isSilent) showSyncBanner('success', `Logged ${newItemsList.length} items to cloud database.`)
         } catch (err) {
           console.error('Failed to save to Firebase:', err)
-          showSyncBanner('error', 'Failed to sync to database. Storing locally instead.')
+          if (!isSilent) showSyncBanner('error', 'Failed to sync to database. Storing locally instead.')
           
           // Fallback save locally
           createdItems = itemsToInsert.map(item => ({
@@ -858,10 +943,10 @@ export default function App() {
         }))
         setItems(prev => [...createdItems, ...prev])
         localStorage.setItem('local_media_items', JSON.stringify([...createdItems, ...items]))
-        showSyncBanner('success', `Saved ${newItemsList.length} items locally in browser.`)
+        if (!isSilent) showSyncBanner('success', `Saved ${newItemsList.length} items locally in browser.`)
       }
     } else if (updatedExistingItems.length > 0) {
-      showSyncBanner('success', `Updated ${updatedExistingItems.length} items.`)
+      if (!isSilent) showSyncBanner('success', `Updated ${updatedExistingItems.length} items.`)
     }
 
     return [...updatedExistingItems, ...createdItems]
@@ -878,7 +963,7 @@ export default function App() {
   }
 
   // API Callbacks: Update
-  const handleUpdateItem = async (itemId, updates) => {
+  const handleUpdateItem = async (itemId, updates, options = {}) => {
     const isCloud = isFirebaseConfigured() && user
     const dateNow = new Date().toISOString()
     const finalUpdates = {
@@ -895,6 +980,8 @@ export default function App() {
       ? `"${itemTitle}" ${typeLabel} added to ${finalUpdates.status}.`
       : `Updated reviews for "${itemTitle}".`
 
+    const isSilent = typeof options === 'boolean' ? options : (options?.silent || false)
+
     if (isCloud && typeof itemId === 'string' && !itemId.startsWith('local_')) {
       try {
         await updateFirebaseItem(itemId, finalUpdates)
@@ -902,10 +989,10 @@ export default function App() {
         setItems(prev => prev.map(item => 
           item.id === itemId ? { ...item, ...finalUpdates } : item
         ))
-        showSyncBanner('success', successMsg)
+        if (!isSilent) showSyncBanner('success', successMsg)
       } catch (err) {
         console.error('Failed to update in Firebase:', err)
-        showSyncBanner('error', 'Could not sync update to database.')
+        if (!isSilent) showSyncBanner('error', 'Could not sync update to database.')
       }
     } else {
       // Local updates
@@ -914,7 +1001,7 @@ export default function App() {
       )
       setItems(updated)
       localStorage.setItem('local_media_items', JSON.stringify(updated))
-      showSyncBanner('success', successMsg)
+      if (!isSilent) showSyncBanner('success', successMsg)
     }
   }
 
@@ -1040,10 +1127,7 @@ export default function App() {
       {/* Main Page Layout */}
       <main className="flex-1 max-w-7xl w-full mx-auto pb-16">
         {loading ? (
-          <div className="flex flex-col items-center justify-center py-48 text-slate-400">
-            <span className="w-12 h-12 border-2 border-violet-500/20 border-t-violet-500 rounded-full animate-spin mb-4" />
-            <p className="text-sm font-semibold">Synchronizing your collections...</p>
-          </div>
+          <PageSkeleton />
         ) : (
           <div className="transition-all duration-300 animate-fade-in">
             <Routes>
@@ -1105,7 +1189,7 @@ export default function App() {
                 />
               } />
 
-              <Route path="/explore_tmdb" element={
+              <Route path="/explore" element={
                 <ExploreTMDB
                   watchedItems={items}
                   onAddItem={handleAddItem}
@@ -1119,23 +1203,15 @@ export default function App() {
                   setIsSelectMode={setGlobalSelectMode}
                 />
               } />
+
+              <Route path="/explore_tmdb" element={<RedirectToExplore />} />
+              <Route path="/explore_anilist" element={<RedirectToExplore />} />
               
               <Route path="/explore_games" element={
                 <GameExplore
                   watchedItems={items}
                   onAddItem={handleAddItem}
                   onRemoveItem={handleRemoveItem}
-                />
-              } />
-
-              <Route path="/explore_anilist" element={
-                <ExploreAnilist
-                  watchedItems={items}
-                  onAddItem={handleAddItem}
-                  onRemoveItem={handleRemoveItem}
-                  user={user}
-                  query={globalSearchQuery}
-                  setQuery={setGlobalSearchQuery}
                 />
               } />
 
