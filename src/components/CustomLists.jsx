@@ -1852,7 +1852,7 @@ export default function CustomLists({ typeFilter, user, watchlistItems, onItemCl
               </div>
             ) : rawListItems.length > 0 ? (
               sortedListItems.length > 0 ? (
-                <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-3 sm:gap-6">
+                <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-2 sm:gap-2.5 md:gap-3 lg:gap-3.5">
                   {sortedListItems.map(item => {
                     const isWatched = item.status === 'completed'
                     const statusInfo = getStatusLabelAndStyle(item.status, item.type)

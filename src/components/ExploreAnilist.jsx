@@ -365,52 +365,13 @@ export default function ExploreAnilist({ watchedItems, onAddItem, onRemoveItem, 
                   #1 Trending Anime
                 </div>
 
-                <h2 className="text-2xl sm:text-4xl font-extrabold text-white mb-2 leading-tight drop-shadow-md">
+                <h2
+                  onClick={() => navigate(`/explore/${heroItem.type}/${heroItem.id}`)}
+                  className="text-2xl sm:text-4xl font-extrabold text-white mb-2 leading-tight drop-shadow-md hover:text-violet-300 transition-colors cursor-pointer inline-block"
+                  title={`View details for ${heroItem.title_english || heroItem.title}`}
+                >
                   {heroItem.title_english || heroItem.title}
                 </h2>
-
-                <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-350 mb-3 sm:mb-4">
-                  <span className="flex items-center gap-1 text-amber-400">
-                    <Star className="w-4 h-4 fill-amber-400" />
-                    {heroItem.vote_average}/10
-                  </span>
-                  <span>•</span>
-                  <span>{heroItem.release_year}</span>
-                  <span>•</span>
-                  <span className="bg-slate-900/60 backdrop-blur-sm border border-slate-850 px-2 py-0.5 rounded text-[10px]">
-                    {heroItem.type.toUpperCase()}
-                  </span>
-                </div>
-
-                <p className="text-xs sm:text-sm text-slate-300 line-clamp-3 leading-relaxed mb-6 drop-shadow">
-                  {heroItem.overview}
-                </p>
-
-                {/* Hero Actions */}
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => navigate(`/explore/${heroItem.type}/${heroItem.id}`)}
-                    className="inline-flex items-center justify-center gap-2 bg-white hover:bg-slate-100 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-sm transition-all shadow-lg active:scale-95 cursor-pointer"
-                  >
-                    <Info className="w-4 h-4" />
-                    View Details
-                  </button>
-
-                  {getWatchedInstance(heroItem) ? (
-                    <span className="inline-flex items-center gap-1.5 bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-bold px-4 py-2.5 rounded-xl text-sm">
-                      <Check className="w-4 h-4 text-emerald-400" />
-                      In Watchlist
-                    </span>
-                  ) : (
-                    <button
-                      onClick={() => openAddDialog(heroItem)}
-                      className="inline-flex items-center justify-center gap-2 bg-slate-900/80 hover:bg-slate-800 border border-slate-750 text-white font-bold px-5 py-2.5 rounded-xl text-sm transition-all backdrop-blur shadow-lg active:scale-95 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4 text-violet-400" />
-                      Add to Watchlist
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
           )}

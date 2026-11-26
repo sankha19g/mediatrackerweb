@@ -514,24 +514,40 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
     }
   }, [malId, details?.idMal, details?.title, details?.title_english])
 
-  // Resolved 4 MyAnimeList-Only Stats (No AniList fallbacks)
+  // Resolved 4 Stats (Primary: MAL / Jikan, Fallback: AniList & Kitsu)
   const displayScore = jikanData?.score
     ? Number(jikanData.score).toFixed(2)
-    : 'N/A'
+    : (details?.score
+        ? Number(details.score).toFixed(2)
+        : (details?.vote_average > 0
+            ? (Number(details.vote_average) <= 10 ? Number(details.vote_average).toFixed(2) : (Number(details.vote_average) / 10).toFixed(2))
+            : (details?.averageScore
+                ? (Number(details.averageScore) / 10).toFixed(2)
+                : (kitsuAnime?.attributes?.averageRating
+                    ? (Number(kitsuAnime.attributes.averageRating) / 10).toFixed(2)
+                    : 'N/A'))))
 
   const displayScoredBy = jikanData?.scoredBy
     ? `${Number(jikanData.scoredBy).toLocaleString()} users`
-    : (jikanData?.score ? 'MyAnimeList' : 'MAL Score')
+    : (details?.scoredBy
+        ? `${Number(details.scoredBy).toLocaleString()} users`
+        : (jikanData?.score || details?.vote_average ? 'Rating' : 'Score'))
 
   const displayRank = jikanData?.rank
     ? `#${Number(jikanData.rank).toLocaleString()}`
-    : 'N/A'
+    : (details?.rank
+        ? `#${Number(details.rank).toLocaleString()}`
+        : (kitsuAnime?.attributes?.ratingRank ? `#${Number(kitsuAnime.attributes.ratingRank).toLocaleString()}` : 'N/A'))
 
   const displayPopularity = jikanData?.popularity
     ? `#${Number(jikanData.popularity).toLocaleString()}`
-    : 'N/A'
+    : (details?.popularityRank
+        ? `#${Number(details.popularityRank).toLocaleString()}`
+        : (kitsuAnime?.attributes?.popularityRank
+            ? `#${Number(kitsuAnime.attributes.popularityRank).toLocaleString()}`
+            : (details?.popularity ? `#${Number(details.popularity).toLocaleString()}` : 'N/A')))
 
-  const rawMembers = jikanData?.members || null
+  const rawMembers = jikanData?.members || details?.members || details?.popularity || (kitsuAnime?.attributes?.userCount ? Number(kitsuAnime.attributes.userCount) : null)
   const formatMembersCompact = (num) => {
     if (!num) return 'N/A'
     if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`
@@ -800,18 +816,33 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
         )}
 
         <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-6 relative z-10">
-          <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center justify-between mb-6 w-full">
             <button
               onClick={() => navigate(-1)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-855 border border-slate-800 text-slate-350 hover:text-white text-xs font-bold transition-all cursor-pointer shadow-md"
+              className="inline-flex items-center justify-center gap-2 p-2 sm:px-4 sm:py-2 rounded-xl bg-slate-900/80 hover:bg-slate-855 border border-slate-800 text-slate-350 hover:text-white text-xs font-bold transition-all cursor-pointer shadow-md"
+              title="Back"
             >
               <ArrowLeft className="w-4 h-4" />
-              Back
+              <span className="hidden sm:inline">Back</span>
             </button>
+
+            {/* Mobile Status Badge for Anime */}
+            <div className="sm:hidden flex items-center">
+              {item.isExplore ? (
+                <span className="text-xs font-bold text-slate-400 bg-slate-900/90 border border-slate-800 px-3 py-1 rounded-lg">
+                  Not in List
+                </span>
+              ) : (
+                <span className="text-xs font-bold px-3 py-1 rounded-lg border bg-violet-950/60 border-violet-500/30 text-violet-300 flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  {item.status ? (item.status === 'planned' ? 'Plan to Watch' : item.status.charAt(0).toUpperCase() + item.status.slice(1)) : 'In Watchlist'}
+                </span>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-col md:flex-row gap-6 sm:gap-8 items-start pb-10 sm:pb-14 md:pb-16">
-            <div className="w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-none overflow-hidden border border-slate-800 shadow-2xl flex-shrink-0 bg-slate-950">
+          <div className="flex flex-col md:flex-row gap-6 sm:gap-8 items-center md:items-start pb-10 sm:pb-14 md:pb-16">
+            <div className="w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-none overflow-hidden border border-slate-800 shadow-2xl flex-shrink-0 bg-slate-950 mx-auto md:mx-0">
               <img
                 src={details.poster_path}
                 alt={englishTitle}
@@ -820,9 +851,9 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
               />
             </div>
 
-            <div className="flex-1 min-w-0 flex flex-col justify-between w-full">
+            <div className="flex-1 min-w-0 flex flex-col justify-between w-full items-center md:items-start text-center md:text-left">
               {/* Top Meta Row */}
-              <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap text-xs">
+              <div className="flex items-center justify-center md:justify-start gap-2.5 sm:gap-3 flex-wrap text-xs w-full">
                 {/* [ANIME] Capsule */}
                 <span className="px-3 py-1 rounded-lg bg-[#181d36] border border-[#2b3566] text-[#818cf8] font-black uppercase tracking-wider text-[11px]">
                   Anime
@@ -867,7 +898,7 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
               </div>
 
               {/* Title & Subtitle */}
-              <div className="mt-3">
+              <div className="mt-3 text-center md:text-left w-full">
                 <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tight leading-tight">
                   {englishTitle}
                 </h1>
@@ -882,17 +913,17 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
               <div className="w-full h-px bg-slate-850/80 my-5" />
 
               {/* Bottom Row: 4 MAL Stats on Left, Add to List on Right */}
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 w-full">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 w-full items-center md:items-start">
                 {/* 4 Stats: SCORE, RANK, POPULARITY, MEMBERS */}
-                <div className="grid grid-cols-2 sm:flex sm:items-center gap-5 sm:gap-8 md:gap-10">
+                <div className="grid grid-cols-2 sm:flex sm:items-center justify-center md:justify-start gap-5 sm:gap-8 md:gap-10 w-full sm:w-auto">
                   {/* 1. SCORE */}
-                  <div className="flex flex-col min-w-[70px]">
+                  <div className="flex flex-col min-w-[70px] items-center md:items-start text-center md:text-left">
                     <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-widest uppercase mb-1">
                       SCORE
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center justify-center md:justify-start gap-1.5">
                       <Star className="w-4 h-4 fill-amber-400 text-amber-400 flex-shrink-0" />
-                      {jikanLoading && !jikanData ? (
+                      {jikanLoading && !jikanData && displayScore === 'N/A' ? (
                         <div className="h-6 w-12 bg-slate-800 animate-pulse rounded" />
                       ) : (
                         <span className="text-lg sm:text-2xl font-black text-white">
@@ -903,11 +934,11 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
                   </div>
 
                   {/* 2. RANK */}
-                  <div className="flex flex-col min-w-[70px]">
+                  <div className="flex flex-col min-w-[70px] items-center md:items-start text-center md:text-left">
                     <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-widest uppercase mb-1">
                       RANK
                     </span>
-                    {jikanLoading && !jikanData ? (
+                    {jikanLoading && !jikanData && displayRank === 'N/A' ? (
                       <div className="h-6 w-12 bg-slate-800 animate-pulse rounded" />
                     ) : (
                       <span className="text-lg sm:text-2xl font-black text-white">
@@ -917,11 +948,11 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
                   </div>
 
                   {/* 3. POPULARITY */}
-                  <div className="flex flex-col min-w-[70px]">
+                  <div className="flex flex-col min-w-[70px] items-center md:items-start text-center md:text-left">
                     <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-widest uppercase mb-1">
                       POPULARITY
                     </span>
-                    {jikanLoading && !jikanData ? (
+                    {jikanLoading && !jikanData && displayPopularity === 'N/A' ? (
                       <div className="h-6 w-12 bg-slate-800 animate-pulse rounded" />
                     ) : (
                       <span className="text-lg sm:text-2xl font-black text-white">
@@ -931,11 +962,11 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
                   </div>
 
                   {/* 4. MEMBERS */}
-                  <div className="flex flex-col min-w-[70px]">
+                  <div className="flex flex-col min-w-[70px] items-center md:items-start text-center md:text-left">
                     <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-widest uppercase mb-1">
                       MEMBERS
                     </span>
-                    {jikanLoading && !jikanData ? (
+                    {jikanLoading && !jikanData && displayMembersCompact === 'N/A' ? (
                       <div className="h-6 w-14 bg-slate-800 animate-pulse rounded" />
                     ) : (
                       <span
@@ -949,7 +980,7 @@ export default function AnimeDetails({ items, onUpdateItem, onRemoveItem, onAddI
                 </div>
 
                 {/* Right: + Add to List button */}
-                <div className="flex items-center flex-shrink-0 self-start lg:self-center">
+                <div className="flex items-center justify-center md:justify-start lg:justify-end flex-shrink-0 w-full sm:w-auto">
                   <button
                     onClick={() => setIsStatusModalOpen(true)}
                     className="px-6 py-3 rounded-2xl bg-[#4f46e5] hover:bg-[#4338ca] text-white font-bold text-sm sm:text-base flex items-center gap-2.5 shadow-xl shadow-indigo-600/35 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"

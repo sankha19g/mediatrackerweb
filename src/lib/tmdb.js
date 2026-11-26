@@ -359,3 +359,55 @@ export const getPosterUrl = (posterPath, size = 'w500') => {
   if (posterPath.startsWith('http')) return posterPath
   return `https://image.tmdb.org/t/p/${size}${posterPath}`
 }
+
+export const getBestLogoUrl = (logos) => {
+  if (!Array.isArray(logos) || logos.length === 0) return null
+
+  // Prioritize English logos, then language-neutral logos, then other logos
+  const enLogos = logos.filter(l => l?.file_path && l.iso_639_1 === 'en')
+  const neutralLogos = logos.filter(l => l?.file_path && !l.iso_639_1)
+  const otherLogos = logos.filter(l => l?.file_path)
+
+  const pool = enLogos.length > 0 
+    ? enLogos 
+    : (neutralLogos.length > 0 ? neutralLogos : otherLogos)
+
+  if (pool.length === 0) return null
+
+  // Sort by highest vote_count, then vote_average
+  const sorted = [...pool].sort((a, b) => {
+    const aVotes = a.vote_count || 0
+    const bVotes = b.vote_count || 0
+    if (bVotes !== aVotes) return bVotes - aVotes
+    return (b.vote_average || 0) - (a.vote_average || 0)
+  })
+
+  const best = sorted[0]
+  if (!best?.file_path) return null
+  return `https://image.tmdb.org/t/p/w500${best.file_path}`
+}
+
+const logoCache = new Map()
+
+export const fetchTMDBLogo = async (type, id) => {
+  if (!type || !id || type === 'game' || type === 'anime') return null
+  const cleanId = id.toString().replace(/^tmdb_/, '')
+  if (!/^\d+$/.test(cleanId)) return null
+  const mediaType = type === 'tv' ? 'tv' : 'movie'
+  const cacheKey = `${mediaType}_${cleanId}`
+  if (logoCache.has(cacheKey)) {
+    return logoCache.get(cacheKey)
+  }
+  try {
+    const res = await fetchTMDB(`/${mediaType}/${cleanId}/images`, { include_image_language: 'en,null' })
+    if (res?.logos && Array.isArray(res.logos)) {
+      const logoUrl = getBestLogoUrl(res.logos)
+      logoCache.set(cacheKey, logoUrl)
+      return logoUrl
+    }
+  } catch {
+    // ignore
+  }
+  logoCache.set(cacheKey, null)
+  return null
+}

@@ -444,7 +444,7 @@ export default function App() {
         setSources(unique)
         localStorage.setItem('local_video_sources', JSON.stringify(unique))
       } else {
-        const defaultSources = [{ id: 'default_4k', name: '4K', url: 'https://player.videasy.to/movie/{id}' }]
+        const defaultSources = [{ id: 'default_4k', name: '4K', url: 'https://player.videasy.to/movie/{id}', tv_url: 'https://player.videasy.to/tv/{id}/{season}/{episode}' }]
         setSources(defaultSources)
         localStorage.setItem('local_video_sources', JSON.stringify(defaultSources))
       }
@@ -529,12 +529,12 @@ export default function App() {
     ? (user.email && adminEmail ? user.email.toLowerCase() === adminEmail.toLowerCase() : true) 
     : true
 
-  const handleAddSource = async (name, url, isPublic = false) => {
+  const handleAddSource = async (name, url, isPublic = false, tvUrl = '') => {
     const isCloud = isFirebaseConfigured() && user
     const canMakePublic = isAdmin && isPublic
     if (isCloud) {
       try {
-        const newSource = await addFirebaseSource(user.uid, name, url, canMakePublic)
+        const newSource = await addFirebaseSource(user.uid, name, url, canMakePublic, tvUrl)
         setSources(prev => [...prev, newSource])
         showSyncBanner('success', `Added ${canMakePublic ? 'public' : 'private'} source "${name}" to cloud.`)
       } catch (err) {
@@ -546,6 +546,7 @@ export default function App() {
         id: `local_source_${Date.now()}`,
         name,
         url,
+        tv_url: tvUrl || '',
         is_public: false,
         created_at: new Date().toISOString()
       }
@@ -627,24 +628,25 @@ export default function App() {
     }
   }
 
-  const handleUpdateSource = async (sourceId, name, url, isPublic) => {
+  const handleUpdateSource = async (sourceId, name, url, isPublic, tvUrl) => {
     const isCloud = isFirebaseConfigured() && user
     const target = sources.find(s => s.id === sourceId)
     const newName = name !== undefined ? name : target?.name
     const newUrl = url !== undefined ? url : target?.url
+    const newTvUrl = tvUrl !== undefined ? tvUrl : (target?.tv_url || '')
     const canMakePublic = isAdmin ? (isPublic !== undefined ? isPublic : target?.is_public) : false
 
     if (isCloud && typeof sourceId === 'string' && !sourceId.startsWith('local_source_')) {
       try {
-        await updateFirebaseSource(sourceId, newName, newUrl, canMakePublic)
-        setSources(prev => prev.map(s => s.id === sourceId ? { ...s, name: newName, url: newUrl, is_public: canMakePublic } : s))
+        await updateFirebaseSource(sourceId, newName, newUrl, canMakePublic, newTvUrl)
+        setSources(prev => prev.map(s => s.id === sourceId ? { ...s, name: newName, url: newUrl, tv_url: newTvUrl, is_public: canMakePublic } : s))
         showSyncBanner('success', `Updated source "${newName}".`)
       } catch (err) {
         console.error('Failed to update source:', err)
         showSyncBanner('error', 'Could not update source in database.')
       }
     } else {
-      const updated = sources.map(s => s.id === sourceId ? { ...s, name: newName, url: newUrl, is_public: canMakePublic } : s)
+      const updated = sources.map(s => s.id === sourceId ? { ...s, name: newName, url: newUrl, tv_url: newTvUrl, is_public: canMakePublic } : s)
       setSources(updated)
       localStorage.setItem('local_video_sources', JSON.stringify(updated))
       showSyncBanner('success', `Updated source "${newName}" locally.`)
@@ -1168,6 +1170,7 @@ export default function App() {
                   onAddItem={handleAddItem}
                   sources={sources}
                   downloadSources={downloadSources}
+                  user={user}
                 />
               } />
 
@@ -1186,6 +1189,7 @@ export default function App() {
                   onAddItem={handleAddItem}
                   sources={sources}
                   downloadSources={downloadSources}
+                  user={user}
                 />
               } />
 

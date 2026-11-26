@@ -13,6 +13,8 @@ import {
   getFirestore,
   collection, 
   getDocs, 
+  getDoc,
+  setDoc,
   addDoc, 
   updateDoc, 
   deleteDoc, 
@@ -405,13 +407,14 @@ export const loadFirebaseSources = async (userId) => {
   return sources.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0))
 }
 
-export const addFirebaseSource = async (userId, name, url, isPublic = false) => {
+export const addFirebaseSource = async (userId, name, url, isPublic = false, tvUrl = '') => {
   const dbInstance = getFirebaseDb()
   if (!dbInstance) throw new Error("Firebase database not initialized")
   const sourceData = {
     user_id: userId,
     name: name || '',
     url: url || '',
+    tv_url: tvUrl || '',
     is_public: !!isPublic,
     created_at: new Date().toISOString()
   }
@@ -426,13 +429,14 @@ export const deleteFirebaseSource = async (sourceId) => {
   await deleteDoc(docRef)
 }
 
-export const updateFirebaseSource = async (sourceId, name, url, isPublic) => {
+export const updateFirebaseSource = async (sourceId, name, url, isPublic, tvUrl) => {
   const dbInstance = getFirebaseDb()
   if (!dbInstance) throw new Error("Firebase database not initialized")
   const docRef = doc(dbInstance, 'video_sources', sourceId)
   const updateData = {}
   if (name !== undefined) updateData.name = name
   if (url !== undefined) updateData.url = url
+  if (tvUrl !== undefined) updateData.tv_url = tvUrl
   if (isPublic !== undefined) updateData.is_public = !!isPublic
   await updateDoc(docRef, updateData)
 }
@@ -539,5 +543,43 @@ export const updateFirebaseSavedSite = async (siteId, siteData) => {
   const { id, created_at, ...updateData } = siteData
   await updateDoc(docRef, updateData)
 }
+
+// Unofficial Stream Links Helpers
+export const loadFirebaseUnofficialLinks = async (userId) => {
+  const dbInstance = getFirebaseDb()
+  if (!dbInstance) throw new Error("Firebase database not initialized")
+  if (!userId) return null
+
+  try {
+    const docRef = doc(dbInstance, 'user_settings', userId)
+    const docSnap = await getDoc(docRef)
+    if (docSnap.exists()) {
+      const data = docSnap.data()
+      if (Array.isArray(data.unofficial_stream_links)) {
+        return data.unofficial_stream_links
+      }
+    }
+  } catch (e) {
+    console.error("Error loading unofficial stream links from Firebase:", e)
+  }
+  return null
+}
+
+export const saveFirebaseUnofficialLinks = async (userId, links) => {
+  const dbInstance = getFirebaseDb()
+  if (!dbInstance) throw new Error("Firebase database not initialized")
+  if (!userId) return
+
+  try {
+    const docRef = doc(dbInstance, 'user_settings', userId)
+    await setDoc(docRef, { 
+      unofficial_stream_links: links,
+      updated_at: new Date().toISOString()
+    }, { merge: true })
+  } catch (e) {
+    console.error("Error saving unofficial stream links to Firebase:", e)
+  }
+}
+
 
 

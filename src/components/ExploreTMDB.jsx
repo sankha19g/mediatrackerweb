@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { Search, Film, Tv, Plus, Check, Star, Calendar, Loader, ListChecks, CheckSquare, Square, X, ChevronLeft, ChevronRight, Flame, Sparkles, Trophy, TrendingUp, Info, Play, ArrowLeft, User, Building2, SlidersHorizontal, Heart, Grid3x3, ChevronDown, Eye } from 'lucide-react'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { fetchTMDB, getPosterUrl, isTMDBConfigured } from '../lib/tmdb'
+import { fetchTMDB, getPosterUrl, isTMDBConfigured, fetchTMDBLogo } from '../lib/tmdb'
 import { isFirebaseConfigured, loadFirebaseLists, updateFirebaseListItems, addFirebaseList, deleteFirebaseList } from '../lib/firebase'
 import { fetchAnilistDashboard, fetchAnilistBrowse } from '../lib/anilist'
 import { areTitlesMatching, getTitleString, findMatchingWatchlistItem } from '../lib/mediaUtils'
@@ -1864,6 +1864,7 @@ export default function ExploreTMDB({
   // Hero Banner State
   const [bannerIndex, setBannerIndex] = useState(0)
   const [isPaused, setIsPaused] = useState(false)
+  const [slideLogos, setSlideLogos] = useState({})
 
   // Quick Add Dialog
   const [addingItem, setAddingItem] = useState(null)
@@ -2205,8 +2206,36 @@ export default function ExploreTMDB({
       })
 
   // Active Hero Slide Item
-  const featuredSlides = trending.slice(0, 8)
+  const featuredSlides = useMemo(() => trending.slice(0, 8), [trending])
   const activeSlide = featuredSlides[bannerIndex] || featuredSlides[0]
+
+  // Load official TMDB logos for top banner featured slides
+  useEffect(() => {
+    if (featuredSlides.length === 0) return
+    let isMounted = true
+
+    const loadLogos = async () => {
+      const promises = featuredSlides.map(async (slide) => {
+        const mediaType = slide.media_type || slide.type || getItemMediaType(slide) || 'movie'
+        const logoUrl = await fetchTMDBLogo(mediaType, slide.id)
+        return { id: slide.id, logoUrl }
+      })
+      const results = await Promise.allSettled(promises)
+      if (!isMounted) return
+      const newLogos = {}
+      results.forEach(r => {
+        if (r.status === 'fulfilled' && r.value?.id) {
+          newLogos[r.value.id] = r.value.logoUrl
+        }
+      })
+      setSlideLogos(prev => ({ ...prev, ...newLogos }))
+    }
+
+    loadLogos()
+    return () => {
+      isMounted = false
+    }
+  }, [featuredSlides])
 
   const renderCard = (item, isRowItem = false) => {
     const mediaType = getItemMediaType(item)
@@ -2419,51 +2448,54 @@ export default function ExploreTMDB({
 
                       {/* Slide Details Content Wrapper (Constrained and centered) */}
                       <div className="relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-10">
-                        <div className="max-w-2xl space-y-4">
-                          {/* Title */}
-                          <h1 className="text-2xl sm:text-4xl md:text-5xl font-black text-white tracking-tight leading-tight drop-shadow-md">
-                            {slide.title || slide.name}
-                          </h1>
-
-                          {/* Sub-info Badges */}
-                          <div className="flex items-center flex-wrap gap-3 text-xs sm:text-sm font-semibold text-slate-300">
-                            <span className="flex items-center gap-1 text-amber-400 bg-slate-900/80 border border-slate-800 px-2.5 py-1 rounded-lg">
-                              <Star className="w-4 h-4 fill-amber-400" />
-                              {(slide.vote_average || 0).toFixed(1)} TMDB
-                            </span>
-                            <span className={`text-[11px] font-extrabold uppercase px-2.5 py-1 rounded-lg backdrop-blur-md border ${
-                              getItemMediaType(slide) === 'movie' 
-                                ? 'bg-sky-500/20 border-sky-400/40 text-sky-300' 
-                                : 'bg-indigo-500/20 border-indigo-400/40 text-indigo-300'
-                            }`}>
-                              {getItemMediaType(slide) === 'movie' ? 'Movie' : 'TV Show'}
-                            </span>
-                            <span className="bg-slate-900/80 border border-slate-800 px-2.5 py-1 rounded-lg">
-                              {slide.release_date ? slide.release_date.split('-')[0] : (slide.first_air_date ? slide.first_air_date.split('-')[0] : 'N/A')}
-                            </span>
-                          </div>
-
-                          {/* Overview */}
-                          <p className="hidden sm:block text-xs sm:text-sm text-slate-300 line-clamp-3 leading-relaxed max-w-xl font-medium">
-                            {slide.overview || 'No synopsis available for this title.'}
-                          </p>
-
-                          {/* Hero Action Buttons */}
-                          <div className="flex items-center gap-3 pt-2">
-                            <button
-                              onClick={() => openAddDialog(slide)}
-                              className="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs sm:text-sm font-bold px-5 py-3 rounded-xl flex items-center gap-2 shadow-xl shadow-violet-600/30 cursor-pointer active:scale-95 transition-all"
+                        <div className="max-w-2xl">
+                          {/* Official TMDB Logo (or text fallback) - clickable to open details */}
+                          {slideLogos[slide.id] ? (
+                            <div
+                              onClick={() => {
+                                const mediaType = getItemMediaType(slide)
+                                const isAnime = isAnimeItem(slide)
+                                const watched = findMatchingWatchlistItem(slide, watchedItems)
+                                if (watched) {
+                                  navigate(`/media/${watched.id}`)
+                                } else if (isAnime) {
+                                  navigate(`/explore/anime/${slide.id}`)
+                                } else {
+                                  navigate(`/explore/${slide.type || mediaType || 'tv'}/${slide.id}`)
+                                }
+                              }}
+                              className="cursor-pointer inline-block group/logo py-1"
+                              title={`View details for ${slide.title || slide.name}`}
                             >
-                              <Plus className="w-4 h-4" /> Add to Library
-                            </button>
-
-                            <button
-                              onClick={() => navigate(`/explore/${getItemMediaType(slide)}/${slide.id}`)}
-                              className="bg-slate-900/90 hover:bg-slate-800 text-slate-200 border border-slate-700/80 text-xs sm:text-sm font-bold px-5 py-3 rounded-xl flex items-center gap-2 backdrop-blur-md cursor-pointer transition-all"
+                              <img
+                                src={slideLogos[slide.id]}
+                                alt={slide.title || slide.name}
+                                className="max-h-16 sm:max-h-24 md:max-h-28 max-w-[280px] sm:max-w-[420px] md:max-w-[500px] object-contain object-left drop-shadow-[0_8px_20px_rgba(0,0,0,0.85)] filter transition-transform duration-300 group-hover/logo:scale-[1.02]"
+                                onError={() => {
+                                  setSlideLogos(prev => ({ ...prev, [slide.id]: null }))
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <h1
+                              onClick={() => {
+                                const mediaType = getItemMediaType(slide)
+                                const isAnime = isAnimeItem(slide)
+                                const watched = findMatchingWatchlistItem(slide, watchedItems)
+                                if (watched) {
+                                  navigate(`/media/${watched.id}`)
+                                } else if (isAnime) {
+                                  navigate(`/explore/anime/${slide.id}`)
+                                } else {
+                                  navigate(`/explore/${slide.type || mediaType || 'tv'}/${slide.id}`)
+                                }
+                              }}
+                              className="text-2xl sm:text-4xl md:text-5xl font-black text-white hover:text-violet-300 transition-colors cursor-pointer tracking-tight leading-tight drop-shadow-md inline-block"
+                              title={`View details for ${slide.title || slide.name}`}
                             >
-                              <Info className="w-4 h-4 text-violet-400" /> Details & Seasons
-                            </button>
-                          </div>
+                              {slide.title || slide.name}
+                            </h1>
+                          )}
                         </div>
                       </div>
                     </div>

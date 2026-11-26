@@ -1,9 +1,16 @@
-import React, { useEffect, useState, useRef } from 'react'
+import React, { useEffect, useState, useRef, useMemo } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
-import { ArrowLeft, Star, Calendar, Clock, Film, Tv, Gamepad, Trash2, ExternalLink, Play, Check, ChevronDown, ChevronUp, Sparkles, ChevronLeft, ChevronRight, Download, Plus, Minus, CheckSquare, Eye, Tag, X, Bookmark, Edit, Award, DollarSign, Lock, Users, Radio, Magnet, Search, Layers } from 'lucide-react'
-import { getPosterUrl, fetchTMDB, isTMDBConfigured } from '../lib/tmdb'
+import { ArrowLeft, Star, Calendar, Clock, Film, Tv, Gamepad, Trash2, ExternalLink, Play, Check, ChevronDown, ChevronUp, Sparkles, ChevronLeft, ChevronRight, Download, Plus, Minus, CheckSquare, Eye, Tag, X, Bookmark, Edit, Award, DollarSign, Lock, Users, Radio, Magnet, Search, Layers, MoreVertical, Edit3 } from 'lucide-react'
+import { getPosterUrl, fetchTMDB, isTMDBConfigured, getBestLogoUrl, fetchTMDBLogo } from '../lib/tmdb'
 import { fetchOMDBData } from '../lib/omdb'
+import { fetchRottenTomatoesData } from '../lib/rottenTomatoes'
 import TorrentModal from './TorrentModal'
+import { loadFirebaseUnofficialLinks, saveFirebaseUnofficialLinks, getFirebaseAuth, onFirebaseAuthStateChanged } from '../lib/firebase'
+
+const DEFAULT_UNOFFICIAL_LINKS = [
+  { id: 'u_vidsrc', name: 'VidSrc', url: 'https://vidsrc.to/embed/[type]/[id]' },
+  { id: 'u_multiembed', name: 'MultiEmbed', url: 'https://multiembed.mov/?video_id=[id]&tmdb=1' }
+]
 
 const getCollectionStatusLabelAndStyle = (status) => {
   switch (status) {
@@ -602,7 +609,7 @@ const SeasonCard = ({ season, item, seasonsWatched, toggleSeasonWatched }) => {
   )
 }
 
-export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddItem, sources = [], downloadSources = [] }) {
+export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddItem, sources = [], downloadSources = [], user = null }) {
   const { id, type, tmdb_id } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -666,7 +673,8 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
   const similarScrollRef = useRef(null)
   const [selectedSeason, setSelectedSeason] = useState(1)
   const [selectedEpisode, setSelectedEpisode] = useState(1)
-  const [isSynopsisExpanded, setIsSynopsisExpanded] = useState(false)
+  const [rtData, setRtData] = useState(null)
+  const [loadingRt, setLoadingRt] = useState(false)
   const [showAllProviders, setShowAllProviders] = useState(false)
   const [seasonModalSeason, setSeasonModalSeason] = useState(null)
   const [activeDetailsTab, setActiveDetailsTab] = useState('overview')
@@ -676,6 +684,72 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
   const [episodesTabSeason, setEpisodesTabSeason] = useState(1)
   const [seasonEpisodesCache, setSeasonEpisodesCache] = useState({})
   const [loadingEpisodes, setLoadingEpisodes] = useState(false)
+
+  // Unofficial Stream links state
+  const [unofficialLinks, setUnofficialLinks] = useState(() => {
+    try {
+      const saved = localStorage.getItem('cinelog_unofficial_stream_links')
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed
+      }
+    } catch (e) {
+      console.error('Failed to parse unofficial stream links:', e)
+    }
+    return DEFAULT_UNOFFICIAL_LINKS
+  })
+
+  // Sync unofficial stream links with Firebase
+  useEffect(() => {
+    let isMounted = true
+
+    const syncLinksWithFirebase = async (uid) => {
+      if (!uid) return
+      try {
+        const cloudLinks = await loadFirebaseUnofficialLinks(uid)
+        if (!isMounted) return
+        if (Array.isArray(cloudLinks) && cloudLinks.length > 0) {
+          setUnofficialLinks(cloudLinks)
+          try {
+            localStorage.setItem('cinelog_unofficial_stream_links', JSON.stringify(cloudLinks))
+          } catch (e) {
+            console.error('Failed to save cloud links to localStorage:', e)
+          }
+        } else {
+          // If no links in cloud, upload current local links to Firebase
+          const currentToSave = unofficialLinks.length > 0 ? unofficialLinks : DEFAULT_UNOFFICIAL_LINKS
+          await saveFirebaseUnofficialLinks(uid, currentToSave)
+        }
+      } catch (err) {
+        console.error('Failed to sync unofficial links with Firebase:', err)
+      }
+    }
+
+    const currentUid = user?.uid || getFirebaseAuth()?.currentUser?.uid
+    if (currentUid) {
+      syncLinksWithFirebase(currentUid)
+    }
+
+    const unsubscribe = onFirebaseAuthStateChanged((u) => {
+      if (u?.uid && isMounted) {
+        syncLinksWithFirebase(u.uid)
+      }
+    })
+
+    return () => {
+      isMounted = false
+      if (typeof unsubscribe === 'function') unsubscribe()
+    }
+  }, [user?.uid])
+  const [isUnofficialMenuOpen, setIsUnofficialMenuOpen] = useState(false)
+  const [isUnofficialModalOpen, setIsUnofficialModalOpen] = useState(false)
+  const [isAddingUnofficial, setIsAddingUnofficial] = useState(false)
+  const [editingUnofficialId, setEditingUnofficialId] = useState(null)
+  const [modalName, setModalName] = useState('')
+  const [modalUrl, setModalUrl] = useState('')
+  const [modalIcon, setModalIcon] = useState('')
+  const [unofficialError, setUnofficialError] = useState('')
+  const modalUrlInputRef = useRef(null)
 
   const tmdbId = item?.tmdb_id || details?.id
 
@@ -718,19 +792,43 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
   }
 
   // Helper to format source URLs dynamically for movies and TV shows
-  const resolveSourceUrl = (urlTemplate, tmdbId, type, season, episode) => {
+  const resolveSourceUrl = (sourceOrUrl, tmdbId, type, season, episode) => {
+    if (!sourceOrUrl) return ''
+    const isTv = type === 'tv'
+    const s = season || 1
+    const e = episode || 1
+
+    let urlTemplate = ''
+    if (typeof sourceOrUrl === 'string') {
+      urlTemplate = sourceOrUrl
+    } else {
+      urlTemplate = (isTv && sourceOrUrl.tv_url) ? sourceOrUrl.tv_url : (sourceOrUrl.url || '')
+    }
+
     if (!urlTemplate) return ''
     let formattedUrl = urlTemplate
-    const isTv = type === 'tv'
-    const idReplacement = isTv ? `${tmdbId}/${season || 1}/${episode || 1}` : (tmdbId || '')
+
+    const seasonRegex = /\{season\}|:season|\[season\]|%season%|\$season/gi
+    const episodeRegex = /\{episode\}|:episode|\[episode\]|%episode%|\$episode/gi
+    const idRegex = /\{id\}|:id|\[id\]|%id%|\$id|\{tmdb\}|:tmdb/gi
+
+    // If template has explicit {season} or {episode} placeholders
+    if (seasonRegex.test(formattedUrl) || episodeRegex.test(formattedUrl)) {
+      formattedUrl = formattedUrl
+        .replace(seasonRegex, s)
+        .replace(episodeRegex, e)
+        .replace(idRegex, tmdbId || '')
+      return formattedUrl
+    }
+
+    const idReplacement = isTv ? `${tmdbId}/${s}/${e}` : (tmdbId || '')
 
     if (isTv) {
       formattedUrl = formattedUrl.replace('/movie/', '/tv/')
     }
 
-    const placeholderRegex = /\{id\}|:id|\[id\]|%id%|\$id|\{tmdb\}|:tmdb/gi
-    if (placeholderRegex.test(formattedUrl)) {
-      formattedUrl = formattedUrl.replace(placeholderRegex, idReplacement)
+    if (idRegex.test(formattedUrl)) {
+      formattedUrl = formattedUrl.replace(idRegex, idReplacement)
     } else {
       formattedUrl = formattedUrl.endsWith('/')
         ? `${formattedUrl}${idReplacement}`
@@ -743,7 +841,7 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
   const movieSources = sources.map(source => ({
     id: source.id,
     name: source.name,
-    url: resolveSourceUrl(source.url, tmdbId, item?.type, selectedSeason, selectedEpisode)
+    url: resolveSourceUrl(source, tmdbId, item?.type, selectedSeason, selectedEpisode)
   }))
   const currentSourceUrl = movieSources.find(s => s.id === activeSource)?.url || ''
 
@@ -751,7 +849,7 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
   const resolvedDownloadSources = downloadSources.map(source => ({
     id: source.id,
     name: source.name,
-    url: resolveSourceUrl(source.url, tmdbId, item?.type, selectedSeason, selectedEpisode)
+    url: resolveSourceUrl(source, tmdbId, item?.type, selectedSeason, selectedEpisode)
   }))
 
 
@@ -884,6 +982,47 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
       loadOmdb()
     }
   }, [details?.external_ids?.imdb_id, details?.imdb_id, details?.title, details?.name, item?.title, item?.release_year, item?.type, type])
+
+  useEffect(() => {
+    let isMounted = true
+    const loadRottenTomatoes = async () => {
+      const targetTitle = item?.title || details?.title || details?.name
+      const targetYear = item?.release_year || (details?.release_date || details?.first_air_date || '').split('-')[0]
+      const targetType = item?.type || type
+
+      if (!targetTitle) {
+        setRtData(null)
+        setLoadingRt(false)
+        return
+      }
+
+      setLoadingRt(true)
+      try {
+        const rtRes = await fetchRottenTomatoesData({
+          title: targetTitle,
+          type: targetType,
+          year: targetYear
+        })
+        if (isMounted) {
+          setRtData(rtRes)
+        }
+      } catch (err) {
+        console.warn('Rotten Tomatoes fetch error:', err)
+      } finally {
+        if (isMounted) {
+          setLoadingRt(false)
+        }
+      }
+    }
+
+    if (details || item) {
+      loadRottenTomatoes()
+    }
+
+    return () => {
+      isMounted = false
+    }
+  }, [details?.title, details?.name, details?.release_date, details?.first_air_date, item?.title, item?.release_year, item?.type, type])
 
   useEffect(() => {
     const allSeasons = details?.seasons?.filter(s => s.season_number > 0) || []
@@ -1112,6 +1251,37 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
     return backdropUrl
   })()
 
+  // Official TMDB Logo for hero banner (with fallback to normal title)
+  const [logoError, setLogoError] = useState(false)
+  const [fetchedLogoUrl, setFetchedLogoUrl] = useState(null)
+
+  useEffect(() => {
+    setLogoError(false)
+    setFetchedLogoUrl(null)
+  }, [item?.tmdb_id, item?.id, details?.id])
+
+  const officialLogoUrl = useMemo(() => {
+    if (logoError) return null
+    const logos = details?.images?.logos
+    if (Array.isArray(logos) && logos.length > 0) {
+      return getBestLogoUrl(logos)
+    }
+    return null
+  }, [details?.images?.logos, logoError])
+
+  useEffect(() => {
+    if (officialLogoUrl || logoError) return
+    const targetId = item?.tmdb_id || details?.id
+    const targetType = item?.type || type
+    if (targetId && targetType && targetType !== 'game' && targetType !== 'anime') {
+      fetchTMDBLogo(targetType, targetId).then(url => {
+        if (url) setFetchedLogoUrl(url)
+      })
+    }
+  }, [officialLogoUrl, logoError, item?.tmdb_id, details?.id, item?.type, type])
+
+  const finalLogoUrl = !logoError ? (officialLogoUrl || fetchedLogoUrl) : null
+
   const synopsis = details?.overview || 'No synopsis available.'
   const runtime = details?.runtime || (details?.episode_run_time ? details.episode_run_time[0] : null)
 
@@ -1259,13 +1429,28 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
   })()
 
   // TV Seasons from TMDB details
-  const seasons = details?.seasons?.filter(s => s.season_number > 0) || []  // Data Array Config for RATINGS & SCORES
+  const seasons = details?.seasons?.filter(s => s.season_number > 0) || []
+
+  // Derived Ratings for IMDB, Tomatometer, Popcornmeter
+  const displayImdb = omdbData?.imdbRating
+    ? omdbData.imdbRating
+    : (details?.vote_average > 0 ? details.vote_average.toFixed(1) : 'N/A')
+
+  const displayTomatometer = rtData?.tomatometer
+    ? rtData.tomatometer
+    : (omdbData?.rottenTomatoes ? omdbData.rottenTomatoes : 'N/A')
+
+  const displayPopcornmeter = rtData?.popcornmeter
+    ? rtData.popcornmeter
+    : (details?.vote_average > 0 ? `${Math.round(details.vote_average * 10)}%` : 'N/A')
+
+  // Data Array Config for RATINGS & SCORES
   const ratingCards = [
     {
       id: 'imdb',
       label: 'IMDb Rating',
       sublabel: omdbData?.imdbVotes ? `${omdbData.imdbVotes} votes` : 'IMDb Rating',
-      score: omdbData?.imdbRating || (details?.vote_average ? details.vote_average.toFixed(1) : 'N/A'),
+      score: displayImdb,
       maxScore: '/10',
       url: (imdbId || omdbData?.imdbID)
         ? `https://www.imdb.com/title/${imdbId || omdbData?.imdbID}`
@@ -1283,9 +1468,9 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
       id: 'tomatometer',
       label: 'Tomatometer',
       sublabel: 'Tomatometer',
-      score: omdbData?.rottenTomatoes || 'N/A',
+      score: displayTomatometer,
       maxScore: null,
-      url: `https://www.rottentomatoes.com/search?search=${encodeURIComponent(title)}`,
+      url: rtData?.url || `https://www.rottentomatoes.com/search?search=${encodeURIComponent(title)}`,
       borderClass: 'border-rose-500/20 hover:border-rose-500/50',
       badge: (
         <img
@@ -1297,16 +1482,16 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
     },
     {
       id: 'audience',
-      label: 'Audience Score',
-      sublabel: 'Audience Score',
-      score: details?.vote_average ? `${Math.round(details.vote_average * 10)}%` : 'N/A',
+      label: 'Popcornmeter',
+      sublabel: 'Popcornmeter',
+      score: displayPopcornmeter,
       maxScore: null,
-      url: tmdbId ? `https://www.themoviedb.org/${item.type || 'movie'}/${tmdbId}` : '#',
+      url: rtData?.url || (tmdbId ? `https://www.themoviedb.org/${item.type || 'movie'}/${tmdbId}` : '#'),
       borderClass: 'border-amber-500/20 hover:border-amber-500/50',
       badge: (
         <img
           src="https://upload.wikimedia.org/wikipedia/commons/thumb/d/da/Rotten_Tomatoes_positive_audience.svg/960px-Rotten_Tomatoes_positive_audience.svg.png"
-          alt="Audience Score"
+          alt="Popcornmeter"
           className="w-9 h-9 object-contain flex-shrink-0"
         />
       )
@@ -1365,20 +1550,6 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
         <img
           src="https://upload.wikimedia.org/wikipedia/commons/e/ef/Youtube_logo.png"
           alt="YouTube"
-          className="w-6 h-5 object-contain flex-shrink-0"
-        />
-      )
-    },
-    {
-      id: 'imdb',
-      label: 'IMDb',
-      show: !!(imdbId || omdbData?.imdbID),
-      url: `https://www.imdb.com/title/${imdbId || omdbData?.imdbID}`,
-      borderClass: 'border-[#f5c518]/30 hover:border-[#f5c518]',
-      badge: (
-        <img
-          src="https://upload.wikimedia.org/wikipedia/commons/thumb/6/69/IMDB_Logo_2016.svg/960px-IMDB_Logo_2016.svg.png"
-          alt="IMDb"
           className="w-6 h-5 object-contain flex-shrink-0"
         />
       )
@@ -1760,6 +1931,148 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
   }
 
   const isTv = item?.type === 'tv' || type === 'tv' || (details?.seasons && details.seasons.filter(s => s.season_number > 0).length > 0) || (item?.tmdb_id && (item.season_number || (details?.first_air_date && !details?.release_date)))
+
+  const resolveUnofficialUrl = (template) => {
+    if (!template) return ''
+    let url = template
+    const mediaType = isTv ? 'tv' : 'movie'
+    const mediaId = tmdbId || item?.tmdb_id || item?.id || ''
+    const formattedTitle = (title && title !== 'Loading...')
+      ? encodeURIComponent(title).replace(/%20/g, '+')
+      : ''
+    const mediaYear = releaseYear || ''
+    const s = selectedSeason || 1
+    const e = selectedEpisode || 1
+
+    // Replace [id], [tmdbid], {id}, {tmdbid}
+    url = url.replace(/\[id\]|\[tmdbid\]|\{id\}|\{tmdbid\}/gi, mediaId)
+    // Replace [type], {type}, [movie or tv]
+    url = url.replace(/\[type\]|\{type\}|\[movie or tv\]/gi, mediaType)
+    // Replace [name], {name}, [title], {title}
+    url = url.replace(/\[name\]|\{name\}|\[title\]|\{title\}/gi, formattedTitle)
+    // Replace [year], {year}
+    url = url.replace(/\[year\]|\{year\}/gi, mediaYear)
+    // Replace [season], {season}
+    url = url.replace(/\[season\]|\{season\}/gi, s)
+    // Replace [episode], {episode}
+    url = url.replace(/\[episode\]|\{episode\}/gi, e)
+
+    return url
+  }
+
+  const saveUnofficialLinks = (links) => {
+    setUnofficialLinks(links)
+    try {
+      localStorage.setItem('cinelog_unofficial_stream_links', JSON.stringify(links))
+    } catch (e) {
+      console.error('Failed to save unofficial stream links to localStorage:', e)
+    }
+
+    const currentUid = user?.uid || getFirebaseAuth()?.currentUser?.uid
+    if (currentUid) {
+      saveFirebaseUnofficialLinks(currentUid, links).catch(err => {
+        console.error('Failed to save unofficial stream links to Firebase:', err)
+      })
+    }
+  }
+
+  const handleStartAddUnofficial = () => {
+    setIsAddingUnofficial(true)
+    setEditingUnofficialId(null)
+    setModalName('')
+    setModalUrl('')
+    setModalIcon('')
+    setUnofficialError('')
+  }
+
+  const handleStartEditUnofficial = (link) => {
+    setIsAddingUnofficial(false)
+    setEditingUnofficialId(link.id)
+    setModalName(link.name)
+    setModalUrl(link.url)
+    setModalIcon(link.icon || '')
+    setUnofficialError('')
+  }
+
+  const handleCancelEditUnofficial = () => {
+    setIsAddingUnofficial(false)
+    setEditingUnofficialId(null)
+    setModalName('')
+    setModalUrl('')
+    setModalIcon('')
+    setUnofficialError('')
+  }
+
+  const handleSaveUnofficialLink = (e) => {
+    if (e) e.preventDefault()
+    if (!modalName.trim()) {
+      setUnofficialError('Please provide a name for the stream link.')
+      return
+    }
+    if (!modalUrl.trim()) {
+      setUnofficialError('Please provide a URL template.')
+      return
+    }
+
+    if (editingUnofficialId) {
+      const updated = unofficialLinks.map(l =>
+        l.id === editingUnofficialId ? { ...l, name: modalName.trim(), url: modalUrl.trim(), icon: modalIcon.trim() } : l
+      )
+      saveUnofficialLinks(updated)
+      setEditingUnofficialId(null)
+    } else {
+      const newLink = {
+        id: `u_${Date.now()}`,
+        name: modalName.trim(),
+        url: modalUrl.trim(),
+        icon: modalIcon.trim()
+      }
+      saveUnofficialLinks([...unofficialLinks, newLink])
+    }
+    setIsAddingUnofficial(false)
+    setEditingUnofficialId(null)
+    setModalName('')
+    setModalUrl('')
+    setModalIcon('')
+    setUnofficialError('')
+  }
+
+  const handleDeleteUnofficialLink = (id) => {
+    const updated = unofficialLinks.filter(l => l.id !== id)
+    saveUnofficialLinks(updated)
+    if (editingUnofficialId === id) {
+      handleCancelEditUnofficial()
+    }
+  }
+
+  const handleResetDefaultUnofficialLinks = () => {
+    saveUnofficialLinks(DEFAULT_UNOFFICIAL_LINKS)
+    handleCancelEditUnofficial()
+  }
+
+  const handleInsertUnofficialTag = (tag) => {
+    const input = modalUrlInputRef.current
+    if (input && input.selectionStart !== undefined) {
+      const start = input.selectionStart
+      const end = input.selectionEnd
+      const current = modalUrl || ''
+      const newVal = current.substring(0, start) + tag + current.substring(end)
+      setModalUrl(newVal)
+      setTimeout(() => {
+        input.focus()
+        input.setSelectionRange(start + tag.length, start + tag.length)
+      }, 0)
+    } else {
+      setModalUrl(prev => (prev || '') + tag)
+    }
+  }
+
+  useEffect(() => {
+    if (!isUnofficialMenuOpen) return
+    const handleCloseMenu = () => setIsUnofficialMenuOpen(false)
+    window.addEventListener('click', handleCloseMenu)
+    return () => window.removeEventListener('click', handleCloseMenu)
+  }, [isUnofficialMenuOpen])
 
   const isEpisodeWatched = (seasonNum, epNum) => {
     if (item.isExplore) return false
@@ -2180,20 +2493,35 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
         {/* Centered content wrapper */}
         <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-6 relative z-10">
           {/* Back Navigation Header */}
-          <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center justify-between mb-6 w-full">
             <button
               onClick={() => navigate(-1)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-bold transition-all cursor-pointer shadow-md"
+              className="inline-flex items-center justify-center gap-2 p-2 sm:px-4 sm:py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-bold transition-all cursor-pointer shadow-md"
+              title="Back"
             >
               <ArrowLeft className="w-4 h-4" />
-              Back
+              <span className="hidden sm:inline">Back</span>
             </button>
+
+            {/* Mobile Status Badge (Only for phone screen) */}
+            <div className="sm:hidden flex items-center">
+              {item.isExplore ? (
+                <span className="text-xs font-bold text-slate-400 bg-slate-900 border border-slate-800 px-3 py-1 rounded-lg">
+                  Not in List
+                </span>
+              ) : (
+                <span className={`text-xs font-bold px-3 py-1 rounded-lg border flex items-center gap-1.5 ${getStatusDetails(item.status || 'planned', type === 'game', type === 'tv' || item.type === 'tv').badgeStyle}`}>
+                  <Check className="w-3.5 h-3.5" />
+                  {getStatusDetails(item.status || 'planned', type === 'game', type === 'tv' || item.type === 'tv').label}
+                </span>
+              )}
+            </div>
           </div>
 
           {/* Main Hero Card Content */}
-          <div className="flex flex-col md:flex-row gap-6 sm:gap-8 items-start pb-12 sm:pb-16 md:pb-20">
+          <div className="flex flex-col md:flex-row gap-6 sm:gap-8 items-center md:items-start pb-12 sm:pb-16 md:pb-20">
           {/* Poster */}
-          <div className="w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-none overflow-hidden border border-slate-800 shadow-2xl flex-shrink-0 bg-slate-950">
+          <div className="w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-none overflow-hidden border border-slate-800 shadow-2xl flex-shrink-0 bg-slate-950 mx-auto md:mx-0">
             <img
               src={getPosterUrl(posterPath)}
               alt={title}
@@ -2202,10 +2530,10 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
           </div>
 
           {/* Hero Info Column */}
-          <div className="flex-1 min-w-0 flex flex-col justify-between min-h-[300px] w-full gap-4">
-            <div className="flex flex-col gap-2.5">
-              {/* Status Badge */}
-              <div className="flex items-center gap-2">
+          <div className="flex-1 min-w-0 flex flex-col justify-between min-h-[300px] w-full gap-4 items-center md:items-start text-center md:text-left">
+            <div className="flex flex-col gap-2.5 items-center md:items-start w-full">
+              {/* Status Badge (Desktop only, mobile is in top bar) */}
+              <div className="hidden sm:flex items-center gap-2">
                 {item.isExplore ? (
                   <span className="text-xs font-bold text-slate-400 bg-slate-900 border border-slate-800 px-3 py-1 rounded-lg">
                     Not in List
@@ -2218,28 +2546,30 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
                 )}
               </div>
 
-              {/* Main Title */}
-              <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tight leading-tight">
-                {title}
-              </h1>
+              {/* Main Title / Official TMDB Logo */}
+              {finalLogoUrl ? (
+                <div className="py-1 w-full flex justify-center md:justify-start">
+                  <img
+                    src={finalLogoUrl}
+                    alt={title}
+                    className="max-h-20 sm:max-h-28 md:max-h-36 max-w-[280px] sm:max-w-[420px] md:max-w-[500px] object-contain object-center md:object-left drop-shadow-[0_8px_20px_rgba(0,0,0,0.85)] filter"
+                    onError={() => setLogoError(true)}
+                  />
+                </div>
+              ) : (
+                <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tight leading-tight text-center md:text-left">
+                  {title}
+                </h1>
+              )}
 
-              {/* Metadata Row: Rating, Year, Runtime, Certification, Language */}
-              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-semibold text-slate-300">
-                {details?.vote_average > 0 && (
-                  <span className="flex items-center gap-1.5 text-amber-400 font-bold">
-                    <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-                    {details.vote_average.toFixed(1)}
-                  </span>
-                )}
+              {/* Metadata Row: Year, Runtime, Certification, Language */}
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 text-xs sm:text-sm font-semibold text-slate-300 w-full">
                 {releaseYear && (
-                  <>
-                    <span className="text-slate-600">·</span>
-                    <span>{releaseYear}</span>
-                  </>
+                  <span>{releaseYear}</span>
                 )}
                 {runtime && (
                   <>
-                    <span className="text-slate-600">·</span>
+                    {releaseYear && <span className="text-slate-600">·</span>}
                     <span>{formatRuntime(runtime)}</span>
                   </>
                 )}
@@ -2262,7 +2592,7 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
               </div>
 
               {/* Genre Pills */}
-              <div className="flex flex-wrap gap-2 mt-1">
+              <div className="flex flex-wrap justify-center md:justify-start gap-2 mt-1 w-full">
                 {details?.genres?.slice(0, 2).map(g => (
                   <span key={g.id} className="text-xs font-semibold px-3 py-1 rounded-xl bg-[#14122b] text-[#a78bfa] border border-[#2e265c]">
                     {g.name}
@@ -2271,25 +2601,97 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
               </div>
             </div>
 
-            {/* Bottom Row: Synopsis (Left) & Action Buttons (Right) in Same Line */}
-            <div className="flex flex-col lg:flex-row items-start lg:items-end justify-between gap-4 mt-2 w-full">
-              {/* Overview Paragraph with Expander */}
-              <div className="text-slate-300 text-xs sm:text-sm leading-relaxed max-w-xl flex-1">
-                <p className={isSynopsisExpanded ? "" : "line-clamp-3"}>
-                  {loading ? 'Loading synopsis...' : synopsis}
-                </p>
-                {synopsis && synopsis.length > 180 && (
-                  <button
-                    onClick={() => setIsSynopsisExpanded(!isSynopsisExpanded)}
-                    className="text-violet-400 hover:text-violet-300 font-bold text-xs mt-1.5 cursor-pointer flex items-center gap-1"
-                  >
-                    {isSynopsisExpanded ? 'Read Less ▲' : 'Read More ∨'}
-                  </button>
-                )}
+            {/* Horizontal Divider Line */}
+            <div className="w-full h-px bg-slate-850/80 my-4" />
+
+            {/* Bottom Row: 3 Stats on Left, Action Buttons on Right */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 w-full items-center md:items-start">
+              {/* 3 Stats: IMDB, TOMATOMETER, POPCORNMETER */}
+              <div className="grid grid-cols-3 sm:flex sm:items-center justify-center md:justify-start gap-5 sm:gap-8 md:gap-10 w-full sm:w-auto">
+                {/* 1. IMDB */}
+                <a
+                  href={(imdbId || omdbData?.imdbID) ? `https://www.imdb.com/title/${imdbId || omdbData?.imdbID}` : `https://www.imdb.com/find/?q=${encodeURIComponent(title)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center md:items-start min-w-[70px] group/stat hover:opacity-90 transition-opacity text-center md:text-left"
+                  title="View on IMDb"
+                >
+                  <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-widest uppercase mb-1">
+                    IMDB
+                  </span>
+                  <div className="flex items-center justify-center md:justify-start gap-2">
+                    <img
+                      src="https://upload.wikimedia.org/wikipedia/commons/6/69/IMDB_Logo_2016.svg"
+                      alt="IMDb"
+                      className="w-5 h-4 object-contain flex-shrink-0 rounded-[2px]"
+                    />
+                    {loadingOmdb && !omdbData && !details?.vote_average ? (
+                      <div className="h-6 w-10 bg-slate-800 animate-pulse rounded" />
+                    ) : (
+                      <span className="text-lg sm:text-2xl font-black text-white">
+                        {displayImdb}
+                      </span>
+                    )}
+                  </div>
+                </a>
+
+                {/* 2. TOMATO METER */}
+                <a
+                  href={rtData?.url || `https://www.rottentomatoes.com/search?search=${encodeURIComponent(title)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center md:items-start min-w-[70px] group/stat hover:opacity-90 transition-opacity text-center md:text-left"
+                  title="View on Rotten Tomatoes"
+                >
+                  <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-widest uppercase mb-1">
+                    TOMATO METER
+                  </span>
+                  <div className="flex items-center justify-center md:justify-start gap-2">
+                    <img
+                      src="https://upload.wikimedia.org/wikipedia/commons/thumb/5/5b/Rotten_Tomatoes.svg/250px-Rotten_Tomatoes.svg.png"
+                      alt="Tomatometer"
+                      className="w-4 h-4 object-contain flex-shrink-0"
+                    />
+                    {loadingRt && !rtData && !omdbData?.rottenTomatoes ? (
+                      <div className="h-6 w-12 bg-slate-800 animate-pulse rounded" />
+                    ) : (
+                      <span className="text-lg sm:text-2xl font-black text-white">
+                        {displayTomatometer}
+                      </span>
+                    )}
+                  </div>
+                </a>
+
+                {/* 3. POPCORN METER */}
+                <a
+                  href={rtData?.url || `https://www.rottentomatoes.com/search?search=${encodeURIComponent(title)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center md:items-start min-w-[70px] group/stat hover:opacity-90 transition-opacity text-center md:text-left"
+                  title="View on Rotten Tomatoes"
+                >
+                  <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-widest uppercase mb-1">
+                    POPCORN METER
+                  </span>
+                  <div className="flex items-center justify-center md:justify-start gap-2">
+                    <img
+                      src="https://upload.wikimedia.org/wikipedia/commons/thumb/d/da/Rotten_Tomatoes_positive_audience.svg/960px-Rotten_Tomatoes_positive_audience.svg.png"
+                      alt="Popcornmeter"
+                      className="w-4 h-4 object-contain flex-shrink-0"
+                    />
+                    {loadingRt && !rtData && !details?.vote_average ? (
+                      <div className="h-6 w-12 bg-slate-800 animate-pulse rounded" />
+                    ) : (
+                      <span className="text-lg sm:text-2xl font-black text-white">
+                        {displayPopcornmeter}
+                      </span>
+                    )}
+                  </div>
+                </a>
               </div>
 
               {/* Action Buttons Row */}
-              <div className="flex flex-wrap items-center justify-end gap-3 flex-shrink-0">
+              <div className="flex flex-wrap items-center justify-center md:justify-start lg:justify-end gap-3 flex-shrink-0 w-full sm:w-auto">
                 {(item.type === 'movie' || item.type === 'tv') && movieSources.length > 0 && (
                   <button
                     onClick={() => setIsPlayerOpen(true)}
@@ -2306,16 +2708,14 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
                     setAddReview(item.review || '')
                     setIsStatusModalOpen(true)
                   }}
-                  className={`font-bold text-sm px-5 py-3 rounded-xl flex items-center gap-2 transition-all cursor-pointer border ${item.isExplore
+                  className={`font-bold text-sm ${item.isExplore ? 'p-3' : 'px-5 py-3'} rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer border ${item.isExplore
                     ? 'bg-[#101424] hover:bg-[#181e36] text-slate-200 border-slate-800'
                     : 'bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border-emerald-500/40'
                     }`}
+                  title={item.isExplore ? 'Add to List' : 'Saved'}
                 >
                   {item.isExplore ? (
-                    <>
-                      <Plus className="w-4 h-4 text-violet-400" />
-                      <span>Add to List</span>
-                    </>
+                    <Plus className="w-4 h-4 text-violet-400" />
                   ) : (
                     <>
                       <Check className="w-4 h-4 text-emerald-400" />
@@ -2685,8 +3085,21 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
         ) : activeDetailsTab === 'details' ? (
           /* Details Tab */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-fade-in">
-            {/* Left Column (lg:col-span-4): Details Box & Pictures Button */}
-            <div className="lg:col-span-4 flex flex-col gap-6">
+            {/* Mobile: Top (order-1) | Large Screen: Right Column (lg:col-span-8 lg:order-2) */}
+            <div className="order-1 lg:order-2 lg:col-span-8 flex flex-col gap-6">
+              {/* Synopsis Box */}
+              <div className="bg-[#0a0a0a] border border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-2xl">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4 flex items-center gap-2">
+                  <span>Synopsis</span>
+                </h3>
+                <div className="text-slate-300 text-sm sm:text-base leading-relaxed whitespace-pre-line space-y-4">
+                  {synopsis || 'No synopsis available.'}
+                </div>
+              </div>
+            </div>
+
+            {/* Mobile: Below Synopsis (order-2) | Large Screen: Left Column (lg:col-span-4 lg:order-1) */}
+            <div className="order-2 lg:order-1 lg:col-span-4 flex flex-col gap-6">
               {/* DETAILS Box */}
               <div className="bg-[#0a0a0a] border border-slate-800/80 rounded-2xl p-5 shadow-2xl">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">
@@ -2874,6 +3287,93 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
               </div>
             </div>
           )}
+
+          {/* UNOFFICIAL STREAM Box */}
+          <div className="bg-[#0a0a0a] border border-slate-800 rounded-2xl p-5 shadow-2xl relative">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                <Play className="w-3.5 h-3.5 text-violet-400" />
+                Unofficial Stream
+              </h3>
+              
+              {/* 3-dots Menu Button */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setIsUnofficialMenuOpen(prev => !prev)
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer border border-transparent hover:border-slate-700"
+                  title="Unofficial stream options"
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
+
+                {/* Dropdown Menu */}
+                {isUnofficialMenuOpen && (
+                  <div 
+                    className="absolute right-0 mt-1.5 w-32 bg-[#121626] border border-slate-800 rounded-xl shadow-2xl z-30 py-1 overflow-hidden animate-fade-in"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsUnofficialMenuOpen(false)
+                        setIsUnofficialModalOpen(true)
+                      }}
+                      className="w-full text-left px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-violet-600/20 hover:text-violet-300 flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-violet-400" />
+                      Edit
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Links List */}
+            <div className="flex flex-wrap gap-2">
+              {unofficialLinks.map((link) => {
+                const resolvedUrl = resolveUnofficialUrl(link.url)
+                return (
+                  <a
+                    key={link.id}
+                    href={resolvedUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-2 bg-[#101424] hover:bg-[#181e36] border border-slate-800 hover:border-violet-500/50 text-slate-200 hover:text-white px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-sm group cursor-pointer"
+                    title={link.name}
+                  >
+                    {link.icon ? (
+                      <img
+                        src={link.icon}
+                        alt=""
+                        className="w-4 h-4 rounded object-contain flex-shrink-0"
+                        onError={(e) => {
+                          e.target.style.display = 'none'
+                          if (e.target.nextSibling) e.target.nextSibling.style.display = 'inline-block'
+                        }}
+                      />
+                    ) : null}
+                    <Play className={`w-3 h-3 text-violet-400 group-hover:scale-110 transition-transform ${link.icon ? 'hidden' : ''}`} />
+                    <span>{link.name}</span>
+                  </a>
+                )
+              })}
+
+              {unofficialLinks.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsUnofficialModalOpen(true)}
+                  className="w-full py-3 px-4 border border-dashed border-slate-800 hover:border-violet-500/50 rounded-xl text-xs font-bold text-slate-500 hover:text-violet-400 transition-colors flex items-center justify-center gap-2 cursor-pointer bg-[#0e1220]/40"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Configure stream links
+                </button>
+              )}
+            </div>
+          </div>
 
           {/* EXTERNAL LINKS Box */}
           <div className="bg-[#0a0a0a] border border-slate-800 rounded-2xl p-5 shadow-2xl">
@@ -3684,6 +4184,320 @@ export default function MediaDetails({ items, onUpdateItem, onRemoveItem, onAddI
         currentSeasonNum={currentSeasonNum}
         currentEpisodeNum={currentEpisodesWatched || 1}
       />
+
+      {/* Unofficial Stream Links Modal */}
+      {isUnofficialModalOpen && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={() => {
+            setIsUnofficialModalOpen(false)
+            handleCancelEditUnofficial()
+          }}
+        >
+          <div 
+            className="relative w-full max-w-lg bg-[#0e1220] border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <div>
+                <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
+                  <Play className="w-5 h-5 text-violet-400" />
+                  Unofficial Stream Links
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Configure custom URL templates for external streaming sites.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {!isAddingUnofficial && !editingUnofficialId && (
+                  <button
+                    type="button"
+                    onClick={handleStartAddUnofficial}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold transition-all shadow-md cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsUnofficialModalOpen(false)
+                    handleCancelEditUnofficial()
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Add / Edit Form (only shown when Add or Edit is clicked) */}
+            {(isAddingUnofficial || editingUnofficialId) && (
+              <form onSubmit={handleSaveUnofficialLink} className="space-y-4 bg-slate-950/60 p-4 rounded-xl border border-slate-850 animate-fade-in">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-violet-400">
+                    {editingUnofficialId ? 'Edit Streaming Link' : 'Add New Streaming Link'}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={handleCancelEditUnofficial}
+                    className="p-1 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    title="Close form"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {unofficialError && (
+                  <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 text-xs">
+                    {unofficialError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
+                    Link Name
+                  </label>
+                  <input
+                    type="text"
+                    value={modalName}
+                    onChange={(e) => setModalName(e.target.value)}
+                    placeholder="e.g. VidSrc, SuperStream, MoviePlayer"
+                    className="w-full bg-[#0a0d17] border border-slate-800 rounded-lg px-3.5 py-2 text-white placeholder-slate-600 focus:outline-none focus:border-violet-500 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                      Icon / Logo URL
+                    </label>
+                    <span className="text-[10px] text-slate-500 font-medium">(Optional - Paste image link)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="url"
+                      value={modalIcon}
+                      onChange={(e) => setModalIcon(e.target.value)}
+                      placeholder="e.g. https://example.com/icon.png or logo URL"
+                      className="w-full bg-[#0a0d17] border border-slate-800 rounded-lg px-3.5 py-2 text-white placeholder-slate-600 focus:outline-none focus:border-violet-500 text-xs"
+                    />
+                    {modalIcon && (
+                      <div className="w-8 h-8 rounded-lg bg-[#0a0d17] border border-slate-750 flex items-center justify-center flex-shrink-0 overflow-hidden p-1 shadow-inner">
+                        <img
+                          src={modalIcon}
+                          alt="Icon preview"
+                          className="w-full h-full object-contain rounded"
+                          onError={(e) => { e.target.style.display = 'none'; }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
+                    URL Template
+                  </label>
+                  <input
+                    ref={modalUrlInputRef}
+                    type="text"
+                    value={modalUrl}
+                    onChange={(e) => setModalUrl(e.target.value)}
+                    placeholder="https://xyz/play?id=[id]&type=[type]"
+                    className="w-full bg-[#0a0d17] border border-slate-800 rounded-lg px-3.5 py-2 text-white placeholder-slate-600 focus:outline-none focus:border-violet-500 text-xs font-mono"
+                  />
+
+                  {/* Quick Add Buttons */}
+                  <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                    <span className="text-[11px] text-slate-400 font-medium mr-1">Click to insert:</span>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertUnofficialTag('[id]')}
+                      className="text-[11px] font-mono bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                      title="TMDB ID"
+                    >
+                      + [id]
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertUnofficialTag('[type]')}
+                      className="text-[11px] font-mono bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                      title="Auto-converts to 'movie' or 'tv'"
+                    >
+                      + [type]
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertUnofficialTag('[name]')}
+                      className="text-[11px] font-mono bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                      title="Media title formatted with '+'"
+                    >
+                      + [name]
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertUnofficialTag('[year]')}
+                      className="text-[11px] font-mono bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                      title="Release year"
+                    >
+                      + [year]
+                    </button>
+                    {isTv && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleInsertUnofficialTag('[season]')}
+                          className="text-[11px] font-mono bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                          title="Season number"
+                        >
+                          + [season]
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleInsertUnofficialTag('[episode]')}
+                          className="text-[11px] font-mono bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                          title="Episode number"
+                        >
+                          + [episode]
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Preview */}
+                {modalUrl && (
+                  <div className="p-2.5 bg-[#080b14] border border-slate-800 rounded-lg space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      <span>Live Preview ({isTv ? 'TV Show' : 'Movie'})</span>
+                      <span className="text-emerald-400 font-semibold lowercase">live template preview</span>
+                    </div>
+                    <div className="text-[11px] font-mono text-violet-300 break-all select-all">
+                      {resolveUnofficialUrl(modalUrl)}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCancelEditUnofficial}
+                    className="px-3 py-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg transition-all cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {editingUnofficialId ? 'Save Changes' : 'Add Link'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* List of Configured Links */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                  Configured Links ({unofficialLinks.length})
+                </h4>
+                <button
+                  type="button"
+                  onClick={handleResetDefaultUnofficialLinks}
+                  className="text-[11px] text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
+                >
+                  Reset defaults
+                </button>
+              </div>
+
+              <div className={`space-y-2 overflow-y-auto pr-1 ${isAddingUnofficial || editingUnofficialId ? 'max-h-48' : 'max-h-72'}`}>
+                {unofficialLinks.map((link) => (
+                  <div
+                    key={link.id}
+                    className={`p-3 rounded-xl bg-slate-950/60 border transition-colors flex items-center justify-between gap-3 ${
+                      editingUnofficialId === link.id ? 'border-violet-500/60 bg-violet-950/20' : 'border-slate-800/80'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {link.icon ? (
+                        <div className="w-6 h-6 rounded-md bg-[#0a0d17] border border-slate-800 flex items-center justify-center flex-shrink-0 overflow-hidden p-0.5">
+                          <img
+                            src={link.icon}
+                            alt=""
+                            className="w-full h-full object-contain rounded"
+                            onError={(e) => { e.target.style.display = 'none'; }}
+                          />
+                        </div>
+                      ) : (
+                        <Play className="w-3.5 h-3.5 text-violet-400 flex-shrink-0" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-white truncate">{link.name}</p>
+                        <p className="text-[11px] font-mono text-slate-400 truncate" title={link.url}>
+                          {link.url}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditUnofficial(link)}
+                        className="p-1.5 text-slate-400 hover:text-violet-400 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                        title="Edit link"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteUnofficialLink(link.id)}
+                        className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                        title="Delete link"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {unofficialLinks.length === 0 && (
+                  <div className="text-center py-6 bg-slate-950/30 rounded-xl border border-dashed border-slate-800 space-y-2">
+                    <p className="text-xs text-slate-500">
+                      No unofficial streaming links configured yet.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleStartAddUnofficial}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 text-violet-300 text-xs font-semibold border border-violet-500/30 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add streaming link
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex justify-end pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsUnofficialModalOpen(false)
+                  handleCancelEditUnofficial()
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   )

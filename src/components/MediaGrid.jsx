@@ -1730,7 +1730,7 @@ export default function MediaGrid({
             </div>
           ) : (
             /* Media Grid Cards */
-            <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-3 sm:gap-6">
+            <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-2 sm:gap-2.5 md:gap-3 lg:gap-3.5">
               {paginatedItems.map((item) => {
                 // For grouped TV shows, the id is the rep item's id;
                 // for multi-select we match on the representative id

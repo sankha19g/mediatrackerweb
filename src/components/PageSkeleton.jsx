@@ -26,8 +26,8 @@ export function WatchlistSkeleton() {
         <div className="h-9 w-full sm:w-64 rounded-xl bg-slate-900/80 border border-slate-800/40" />
       </div>
 
-      {/* Media cards grid (responsive: 2 cols on mobile -> 6 cols on xl) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+      {/* Media cards grid (responsive: 3 cols on mobile -> 7 cols on lg) */}
+      <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7 gap-2 sm:gap-2.5 md:gap-3 lg:gap-3.5">
         {[...Array(12)].map((_, i) => (
           <div
             key={i}

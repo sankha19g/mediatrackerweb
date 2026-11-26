@@ -230,6 +230,18 @@ export const fetchAnilistAnimeDetails = async (id, fallbackTitle) => {
         season
         seasonYear
         averageScore
+        meanScore
+        rankings {
+          rank
+          type
+          allTime
+          context
+        }
+        stats {
+          scoreDistribution {
+            amount
+          }
+        }
         genres
         format
         status
@@ -419,6 +431,16 @@ export const fetchAnilistAnimeDetails = async (id, fallbackTitle) => {
   const userPreferredTitle = media.title?.userPreferred || ''
   const primaryTitle = englishTitle || romajiTitle || userPreferredTitle
 
+  const rankedAllTime = media.rankings?.find(r => r.type === 'RATED' && r.allTime)
+  const rankedAny = media.rankings?.find(r => r.type === 'RATED')
+  const rank = rankedAllTime?.rank || rankedAny?.rank || null
+
+  const popAllTime = media.rankings?.find(r => r.type === 'POPULAR' && r.allTime)
+  const popAny = media.rankings?.find(r => r.type === 'POPULAR')
+  const popularityRank = popAllTime?.rank || popAny?.rank || null
+
+  const scoredBy = media.stats?.scoreDistribution?.reduce((acc, curr) => acc + (curr.amount || 0), 0) || null
+
   return {
     id: id?.toString().startsWith('mal_') ? id : `anilist_${media.id}`,
     tmdb_id: id?.toString().startsWith('mal_') ? id : `anilist_${media.id}`,
@@ -432,6 +454,13 @@ export const fetchAnilistAnimeDetails = async (id, fallbackTitle) => {
     poster_path: media.coverImage?.extraLarge || media.coverImage?.large,
     overview: media.description ? media.description.replace(/<[^>]*>/g, '') : 'No description available.',
     vote_average: media.averageScore ? (media.averageScore / 10) : 0,
+    score: media.averageScore ? (media.averageScore / 10) : (media.meanScore ? (media.meanScore / 10) : null),
+    averageScore: media.averageScore || null,
+    meanScore: media.meanScore || null,
+    rank: rank,
+    popularityRank: popularityRank,
+    scoredBy: scoredBy,
+    members: media.popularity || null,
     genres: genres,
     status: media.status,
     episodes: resolvedEpisodeCount,

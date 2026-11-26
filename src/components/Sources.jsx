@@ -17,6 +17,7 @@ export default function Sources({
   
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
+  const [tvUrl, setTvUrl] = useState('')
   const [isPublic, setIsPublic] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -26,6 +27,7 @@ export default function Sources({
   const [editingSourceId, setEditingSourceId] = useState(null)
   const [editName, setEditName] = useState('')
   const [editUrl, setEditUrl] = useState('')
+  const [editTvUrl, setEditTvUrl] = useState('')
   const [editIsPublic, setEditIsPublic] = useState(false)
 
   const handleSubmit = (e) => {
@@ -38,7 +40,7 @@ export default function Sources({
       return
     }
     if (!url.trim()) {
-      setError('Please provide a source URL.')
+      setError(activeTab === 'streaming' ? 'Please provide a movie source URL.' : 'Please provide a source URL.')
       return
     }
 
@@ -49,16 +51,25 @@ export default function Sources({
       finalUrl = finalUrl.endsWith('/') ? `${finalUrl}{id}` : `${finalUrl}/{id}`
     }
 
+    let finalTvUrl = tvUrl.trim()
+    if (finalTvUrl) {
+      const hasAnyPlaceholder = placeholderRegex.test(finalTvUrl) || /\{season\}|\{episode\}|:season|:episode/gi.test(finalTvUrl)
+      if (!hasAnyPlaceholder) {
+        finalTvUrl = finalTvUrl.endsWith('/') ? `${finalTvUrl}{id}` : `${finalTvUrl}/{id}`
+      }
+    }
+
     const publicFlag = isAdmin ? isPublic : false
 
     try {
       if (activeTab === 'streaming') {
-        onAddSource(name.trim(), finalUrl, publicFlag)
+        onAddSource(name.trim(), finalUrl, publicFlag, finalTvUrl)
       } else {
         onAddDownloadSource(name.trim(), finalUrl, publicFlag)
       }
       setName('')
       setUrl('')
+      setTvUrl('')
       setIsPublic(false)
       setSuccess(`Source "${name}" added successfully as ${publicFlag ? 'Public' : 'Private'}!`)
       setTimeout(() => setSuccess(''), 3000)
@@ -71,7 +82,25 @@ export default function Sources({
     setUrl((prev) => {
       const trimmed = prev.trim()
       if (!trimmed) return `https://example.com/movie/${tag}`
-      if (trimmed.endsWith('/')) return trimmed + tag
+      if (trimmed.endsWith('/') || trimmed.endsWith('&') || trimmed.endsWith('?') || trimmed.endsWith('=')) return trimmed + tag
+      return trimmed + '/' + tag
+    })
+  }
+
+  const handleQuickInsertTvTag = (tag) => {
+    setTvUrl((prev) => {
+      const trimmed = prev.trim()
+      if (!trimmed) return `https://example.com/tv/{id}/${tag}`
+      if (trimmed.endsWith('/') || trimmed.endsWith('&') || trimmed.endsWith('?') || trimmed.endsWith('=')) return trimmed + tag
+      return trimmed + '/' + tag
+    })
+  }
+
+  const handleQuickInsertEditTvTag = (tag) => {
+    setEditTvUrl((prev) => {
+      const trimmed = prev.trim()
+      if (!trimmed) return `https://example.com/tv/{id}/${tag}`
+      if (trimmed.endsWith('/') || trimmed.endsWith('&') || trimmed.endsWith('?') || trimmed.endsWith('=')) return trimmed + tag
       return trimmed + '/' + tag
     })
   }
@@ -80,6 +109,7 @@ export default function Sources({
     setEditingSourceId(source.id)
     setEditName(source.name)
     setEditUrl(source.url)
+    setEditTvUrl(source.tv_url || '')
     setEditIsPublic(!!source.is_public)
     setOpenMenuId(null)
   }
@@ -88,6 +118,7 @@ export default function Sources({
     setEditingSourceId(null)
     setEditName('')
     setEditUrl('')
+    setEditTvUrl('')
   }
 
   const handleSaveEdit = (sourceId) => {
@@ -99,10 +130,18 @@ export default function Sources({
       finalUrl = finalUrl.endsWith('/') ? `${finalUrl}{id}` : `${finalUrl}/{id}`
     }
 
+    let finalEditTvUrl = editTvUrl.trim()
+    if (finalEditTvUrl) {
+      const hasAnyPlaceholder = placeholderRegex.test(finalEditTvUrl) || /\{season\}|\{episode\}|:season|:episode/gi.test(finalEditTvUrl)
+      if (!hasAnyPlaceholder) {
+        finalEditTvUrl = finalEditTvUrl.endsWith('/') ? `${finalEditTvUrl}{id}` : `${finalEditTvUrl}/{id}`
+      }
+    }
+
     const publicFlag = isAdmin ? editIsPublic : false
 
     if (activeTab === 'streaming') {
-      if (onUpdateSource) onUpdateSource(sourceId, editName.trim(), finalUrl, publicFlag)
+      if (onUpdateSource) onUpdateSource(sourceId, editName.trim(), finalUrl, publicFlag, finalEditTvUrl)
     } else {
       if (onUpdateDownloadSource) onUpdateDownloadSource(sourceId, editName.trim(), finalUrl, publicFlag)
     }
@@ -207,8 +246,8 @@ export default function Sources({
             Specify standard URL templates using flexible placeholders like <code className="text-violet-400 font-mono font-bold bg-violet-950/45 px-1.5 py-0.5 rounded">{'{id}'}</code>, <code className="text-indigo-400 font-mono font-bold bg-indigo-950/45 px-1.5 py-0.5 rounded">:id</code>, or <code className="text-cyan-400 font-mono font-bold bg-cyan-950/45 px-1.5 py-0.5 rounded">[id]</code>.
           </p>
           <p className="text-sm text-slate-300 leading-relaxed">
-            When playing or downloading media, CineLog automatically replaces the placeholder with the movie's TMDB ID. 
-            For TV shows, it automatically resolves to <code className="text-violet-400 font-mono font-bold bg-violet-950/45 px-1.5 py-0.5 rounded">{'{id}/{season}/{episode}'}</code> and replaces <code className="text-slate-400 font-mono bg-slate-950 px-1 rounded">/movie/</code> with <code className="text-slate-400 font-mono bg-slate-950 px-1 rounded">/tv/</code>.
+            When streaming or downloading, CineLog automatically replaces the placeholder with the movie's TMDB ID. 
+            For TV shows, you can specify a dedicated <strong>TV Show Template</strong> with <code className="text-violet-400 font-mono font-bold bg-violet-950/45 px-1.5 py-0.5 rounded">{'{season}'}</code> and <code className="text-indigo-400 font-mono font-bold bg-indigo-950/45 px-1.5 py-0.5 rounded">{'{episode}'}</code>, or leave it blank to auto-append to the movie template.
           </p>
           <div className="text-xs text-slate-400 pt-2 border-t border-slate-800/60 flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-slate-300">Example Template:</span>
@@ -246,7 +285,7 @@ export default function Sources({
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">
-                  URL Template
+                  {activeTab === 'streaming' ? 'Movie Template' : 'URL Template'}
                 </label>
               </div>
 
@@ -258,7 +297,7 @@ export default function Sources({
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-violet-500 transition-colors text-sm font-mono"
               />
 
-              {/* 1-Click Quick Insert Pills */}
+              {/* 1-Click Quick Insert Pills for Movie/General URL */}
               <div className="flex items-center gap-2 mt-2 flex-wrap">
                 <span className="text-[11px] text-slate-400 font-medium">Click to insert:</span>
                 <button
@@ -284,6 +323,52 @@ export default function Sources({
                 </button>
               </div>
             </div>
+
+            {/* TV Show Template - Only for Streaming */}
+            {activeTab === 'streaming' && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider">
+                    TV Show Template
+                  </label>
+                  <span className="text-[10px] text-slate-500 font-medium">(Optional)</span>
+                </div>
+
+                <input
+                  type="text"
+                  value={tvUrl}
+                  onChange={(e) => setTvUrl(e.target.value)}
+                  placeholder="https://example.com/tv/{id}/{season}/{episode}"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 placeholder-slate-600 focus:outline-none focus:border-violet-500 transition-colors text-sm font-mono"
+                />
+
+                {/* Quick Insert Pills for TV Show */}
+                <div className="flex items-center gap-2 mt-2 flex-wrap">
+                  <span className="text-[11px] text-slate-400 font-medium">Click to insert:</span>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickInsertTvTag('{season}')}
+                    className="text-[11px] font-mono bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                  >
+                    + {'{season}'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickInsertTvTag('{episode}')}
+                    className="text-[11px] font-mono bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                  >
+                    + {'{episode}'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickInsertTvTag('{id}')}
+                    className="text-[11px] font-mono bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                  >
+                    + {'{id}'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Scope / Visibility Selection */}
             {isAdmin ? (
@@ -345,24 +430,72 @@ export default function Sources({
                     </div>
 
                     <div>
+                      <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                        Source Name
+                      </label>
                       <input
                         type="text"
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
                         placeholder="Source Name"
-                        className="w-full bg-slate-955 border border-slate-800 rounded-lg px-3 py-2 text-white text-sm"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white text-sm"
                       />
                     </div>
 
                     <div>
+                      <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                        {activeTab === 'streaming' ? 'Movie Template' : 'URL Template'}
+                      </label>
                       <input
                         type="text"
                         value={editUrl}
                         onChange={(e) => setEditUrl(e.target.value)}
                         placeholder="URL Template"
-                        className="w-full bg-slate-955 border border-slate-800 rounded-lg px-3 py-2 text-white text-xs font-mono"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white text-xs font-mono"
                       />
                     </div>
+
+                    {activeTab === 'streaming' && (
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                            TV Show Template
+                          </label>
+                          <span className="text-[10px] text-slate-500 font-medium">(Optional)</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={editTvUrl}
+                          onChange={(e) => setEditTvUrl(e.target.value)}
+                          placeholder="https://example.com/tv/{id}/{season}/{episode}"
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white text-xs font-mono"
+                        />
+                        <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                          <span className="text-[10px] text-slate-400 font-medium">Click to insert:</span>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickInsertEditTvTag('{season}')}
+                            className="text-[10px] font-mono bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 border border-violet-500/30 px-1.5 py-0.5 rounded cursor-pointer"
+                          >
+                            + {'{season}'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickInsertEditTvTag('{episode}')}
+                            className="text-[10px] font-mono bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.5 rounded cursor-pointer"
+                          >
+                            + {'{episode}'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickInsertEditTvTag('{id}')}
+                            className="text-[10px] font-mono bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 px-1.5 py-0.5 rounded cursor-pointer"
+                          >
+                            + {'{id}'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {isAdmin && (
                       <div className="flex items-center gap-2 pt-1">
@@ -425,9 +558,20 @@ export default function Sources({
                         </span>
                       )}
                     </div>
-                    <p className="text-xs font-mono text-slate-550 truncate" title={source.url}>
-                      {source.url}
-                    </p>
+                    <div className="space-y-1">
+                      <p className="text-xs font-mono text-slate-400 truncate" title={source.url}>
+                        {activeTab === 'streaming' && source.tv_url && (
+                          <span className="text-[10px] uppercase font-bold text-violet-400 bg-violet-500/10 px-1.5 py-0.5 rounded mr-1.5 border border-violet-500/20">Movie</span>
+                        )}
+                        {source.url}
+                      </p>
+                      {activeTab === 'streaming' && source.tv_url && (
+                        <p className="text-xs font-mono text-slate-400 truncate" title={source.tv_url}>
+                          <span className="text-[10px] uppercase font-bold text-indigo-400 bg-indigo-500/10 px-1.5 py-0.5 rounded mr-1.5 border border-indigo-500/20">TV</span>
+                          {source.tv_url}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   {/* 3 Dots Menu Button & Dropdown */}
